@@ -1,0 +1,50 @@
+[package]
+name         = "tron-contract"
+description  = "ABI bindings and contract instances for the TRON SDK."
+keywords     = ["tron", "blockchain", "smart-contracts", "trc20", "abi"]
+categories   = ["cryptography::cryptocurrencies", "network-programming", "api-bindings", "asynchronous"]
+version      = { workspace = true }
+edition      = { workspace = true }
+rust-version = { workspace = true }
+license      = { workspace = true }
+repository   = { workspace = true }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs", "-Zunstable-options", "--generate-link-to-definition", "--show-type-layout"]
+
+[dependencies]
+tron-primitives = { workspace = true }
+tron-rpc-types  = { workspace = true, optional = true }
+tron-abi        = { workspace = true, optional = true, features = ["alloy"] }
+tron-sol-macro  = { workspace = true }
+alloy-primitives = { workspace = true, optional = true }
+alloy-sol-types  = { workspace = true }
+alloy-sol-macro  = { workspace = true }
+alloy-dyn-abi    = { workspace = true, optional = true }
+alloy-json-abi   = { workspace = true, optional = true }
+thiserror        = { workspace = true, optional = true }
+futures          = { workspace = true, optional = true }
+tokio            = { workspace = true, optional = true }
+async-trait      = { workspace = true, optional = true }
+auto_impl        = { workspace = true, optional = true }
+
+[features]
+# Contract instances, typed calls, deployment, and event filters.
+# The traits are transport-neutral: enabling this does not pull a network client.
+provider = [
+    "dep:tron-rpc-types",
+    "dep:tron-abi",
+    "dep:thiserror",
+    "dep:alloy-primitives",
+    "dep:alloy-dyn-abi",
+    "dep:alloy-json-abi",
+    "dep:futures",
+    "dep:tokio",
+    "dep:async-trait",
+    "dep:auto_impl",
+]
+
+[dev-dependencies]
+alloy-primitives = { workspace = true }
+tron-primitives  = { workspace = true }

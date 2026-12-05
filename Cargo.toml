@@ -1,0 +1,71 @@
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+version      = "0.5.2"
+edition      = "2024"
+rust-version = "1.91.1"
+license      = "MIT OR Apache-2.0"
+repository   = "https://github.com/throgxyz/tron-core"
+readme       = "README.md"
+
+[workspace.dependencies]
+# internal (tron-core)
+tron-primitives = { path = "crates/primitives", version = "0.5.2", default-features = false }
+tron-abi        = { path = "crates/abi", version = "0.5.2", default-features = false }
+tron-signer     = { path = "crates/signer", version = "0.5.2", default-features = false }
+tron-rpc-types  = { path = "crates/rpc-types", version = "0.5.2", default-features = false }
+tron-contract   = { path = "crates/contract", version = "0.5.2", default-features = false }
+tron-sol-macro  = { path = "crates/sol-macro", version = "0.5.2" }
+
+# alloy (reused directly)
+alloy-primitives = { version = "1", default-features = false, features = ["std", "serde"] }
+alloy-sol-types  = { version = "1", default-features = false, features = ["std"] }
+alloy-sol-macro  = { version = "1", default-features = false }
+alloy-dyn-abi    = { version = "1", default-features = false, features = ["std"] }
+alloy-json-abi   = { version = "1", default-features = false, features = ["std"] }
+
+# proc-macro (for tron_sol!)
+syn          = { version = "2", features = ["full", "extra-traits"] }
+syn-solidity = { version = "1" }
+quote        = { version = "1" }
+proc-macro2  = { version = "1" }
+
+# crypto
+k256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+sha2 = { version = "0.11", default-features = false }
+sha3 = { version = "0.12", default-features = false }
+bs58        = { version = "0.5",  features = ["check"] }
+coins-bip32 = { version = "0.13", default-features = false }
+coins-bip39 = { version = "0.13", default-features = false, features = ["english"] }
+zeroize     = { version = "1.8.1", default-features = false }
+
+# keystore
+scrypt = { version = "0.12", default-features = false }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+aes    = { version = "0.9",  default-features = false }
+ctr    = { version = "0.10", default-features = false }
+uuid   = { version = "1",    default-features = false, features = ["v4"] }
+
+# protobuf (domain / protocol messages — not gRPC clients)
+prost       = { version = "0.14" }
+prost-types = { version = "0.14" }
+
+# async
+async-trait = { version = "0.1.92" }
+auto_impl   = { version = "1.2" }
+tokio       = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
+futures     = { version = "0.3" }
+
+# serde
+serde      = { version = "1", features = ["derive"] }
+serde_json = { version = "1" }
+
+# error
+thiserror = { version = "2" }
+
+# misc
+tracing = { version = "0.1" }
+hex     = { version = "0.4" }
+rand    = { version = "0.9" }
