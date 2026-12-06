@@ -1,13 +1,8 @@
 # tron-rpc-types
 
-TRON's domain model: the types a node's answers decode into, and the requests
-that go out to it. Also the protobuf messages behind them, because on TRON the
-two are inseparable — a transaction *is* its protobuf encoding, and its id is a
-hash of those bytes.
-
-Depend on this crate to name TRON's data without pulling in a transport.
-[`tronz-provider`] re-exports everything here as `tron_provider::types`, so
-there is no need to add it alongside a provider.
+Shared TRON account, block, transaction, and receipt models. Application code
+uses the domain types through this crate or its provider's re-exports.
+Transport adapters use the protocol modules to translate node responses.
 
 ```rust
 use tron_rpc_types::TransactionRequest;
@@ -20,39 +15,37 @@ assert_eq!(request.fee_limit, Some(fee_limit));
 # Ok::<_, tron_primitives::AmountError>(())
 ```
 
-## What holds this crate together
+## Transaction lookup and signing
 
-`RawTransaction` is the reason the protobuf messages live here rather than in a
-transport crate. It carries the encoded `Transaction` and its id, and the id is
-never assigned — it is derived from the encoding, every time, including after a
-filler changes a fee limit or a permission. A node that returns an id which
-disagrees with the transaction it built is rejected rather than signed. Keeping
-the type and the code that computes the id in one crate is what makes that
-guarantee hold; the fields are private so nothing else can break it. Reading one
-goes through `details`, which decodes the encoding it holds on demand, so
-inspecting a transaction costs nothing on the path that only sends it.
+- `Transaction` is a node lookup result. It keeps the encoded envelope it
+  receives and decodes known fields on demand. The transaction ID is checked
+  against the SHA-256 of the original `raw_data` bytes.
+- `RawTransaction` is an unsigned payload that this version of the SDK can
+  decode and re-encode byte for byte. Editing a fee, memo, permission, or TAPOS
+  field recalculates the transaction ID.
+- `SignedTransaction` adds signatures to a signable payload. To submit a
+  queried transaction, convert it with `SignedTransaction::try_from` first.
+  This rechecks the payload and requires a signature and no execution results.
 
-## What is public but not an API
+The HTTP adapters pass the original `raw_data_hex` bytes into the lookup
+codec. When an adapter supplies an already-decoded Protobuf message, lookup
+is limited to the fields that its decoder retained.
 
-Use `RawTransaction::from_raw_data_hex` to verify an HTTP node's unsigned
-transaction and `SignedTransaction::decode_with_tx_id` to verify a complete
-protobuf envelope. Public constructors on domain models let adapters translate
-their own wire formats.
+## Protocol modules for adapters
 
 The protocol modules are public and hidden from the docs:
 
 | Module | Holds |
 | --- | --- |
 | `proto` | the generated `protocol` messages |
-| `codec` | the domain ↔ protobuf mapping, some 53 functions |
+| `codec` | node encoding and conversion into domain types |
 | `light_block` | protobuf views that decode a block without its transactions |
 
 Transport implementations can use these modules when they need to work
 directly with the TRON protobuf schema.
 
-None of the three follows semver. `proto` tracks the TRON protobuf schema, which
-changes outside this crate's control; the other two change whenever the mapping
-does. Use the domain types and a provider.
+The generated `proto` follows the node schema. Keep generated gRPC clients
+and adapter code aligned with the version of `proto` and `codec` they use.
 
 The schema in `proto/` is the single copy in the workspace. Both it and the
 service clients generated from it are committed, by `cargo codegen`, so no
@@ -63,5 +56,3 @@ crate here needs `protoc` to build.
 | Feature | Default | Effect |
 | --- | --- | --- |
 | `test-utils` | no | Convenience fixtures for tests in dependent crates. |
-
-[`tronz-provider`]: https://docs.rs/tronz-provider

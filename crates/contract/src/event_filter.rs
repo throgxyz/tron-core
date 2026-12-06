@@ -2,13 +2,13 @@
 
 use std::{collections::VecDeque, marker::PhantomData, time::Duration};
 
-use alloy_primitives::B256;
 use alloy_sol_types::SolEvent;
 use futures::{Stream, StreamExt, TryStreamExt, stream};
 use tron_primitives::{Address, Log, TxId};
 
 use crate::{
     error::{ContractError, Result},
+    event::{decode_log, log_matches},
     provider::ContractReadProvider,
 };
 
@@ -35,15 +35,17 @@ const DEFAULT_MAX_BLOCKS_PER_POLL: i64 = 1_000;
 ///
 /// # Querying
 ///
-/// TRON does not expose an Ethereum-style `eth_getLogs` RPC, so there is no
-/// server-side topic filter and no single call that spans blocks. Logs are read
-/// per transaction or per block and filtered locally:
+/// This filter reads transaction receipts per transaction or per block and
+/// matches their logs locally:
 ///
 /// | Method | What it scans |
 /// |--------|---------------|
 /// | [`query_tx`](Self::query_tx) | logs emitted by one transaction |
 /// | [`query_block`](Self::query_block) | logs emitted by every transaction in a block |
 /// | [`query_range`](Self::query_range) | a range of blocks, [`concurrency`](Self::concurrency) at a time |
+///
+/// Anonymous events are matched by their ABI layout. Logs that fail that
+/// decoding are skipped, and events with identical layouts remain ambiguous.
 ///
 /// To follow new events instead of scanning history, see [`watch`](Self::watch).
 pub struct TronEventFilter<P, E> {
@@ -119,16 +121,17 @@ impl<P: ContractReadProvider, E: SolEvent> TronEventFilter<P, E> {
     }
 
     fn decode_logs(&self, logs: &[Log]) -> Result<Vec<E>> {
-        let sig: B256 = E::SIGNATURE_HASH;
         logs.iter()
-            .filter(|log| {
-                // Anonymous events have no signature topic.
-                self.address.is_none_or(|a| log.address == a)
-                    && (E::ANONYMOUS || log.topics().first().copied() == Some(sig))
-            })
-            .map(|log| {
-                E::decode_raw_log(log.topics().iter().copied(), &log.data)
-                    .map_err(ContractError::from)
+            .filter(|log| self.address.is_none_or(|address| log.address == address))
+            .filter(|log| log_matches::<E>(log))
+            .filter_map(|log| {
+                if E::ANONYMOUS {
+                    E::decode_raw_log_validate(log.topics().iter().copied(), &log.data)
+                        .ok()
+                        .map(Ok)
+                } else {
+                    Some(decode_log::<E>(log))
+                }
             })
             .collect()
     }
@@ -193,11 +196,10 @@ fn poll_target(next_block: i64, last_confirmed: i64, max_blocks: i64) -> Option<
 }
 
 impl<P: ContractReadProvider, E: SolEvent> EventWatcher<P, E> {
-    /// How far behind the head to stay, so that reverted blocks are not
-    /// reported. Defaults to 19, the point at which TRON solidifies a block.
+    /// How many blocks behind the provider's head to scan. Defaults to 19.
     ///
-    /// Set to 0 to report events from the unconfirmed head, which is faster but
-    /// can surface events that never make it into the chain.
+    /// This depth reduces the chance of reporting events from a block that is
+    /// later reverted. Set it to 0 to scan through the current head.
     #[inline]
     pub fn confirmations(mut self, blocks: i64) -> Self {
         self.confirmations = blocks.max(0);
@@ -294,6 +296,7 @@ impl<P: ContractReadProvider, E: SolEvent> EventWatcher<P, E> {
 
 #[cfg(test)]
 mod tests {
+    use alloy_primitives::B256;
     use alloy_sol_types::sol;
     use futures::StreamExt;
 
@@ -393,12 +396,26 @@ mod tests {
     }
 
     #[test]
-    fn malformed_anonymous_event_returns_decode_error() {
-        let filter = TronEventFilter::<_, AnonymousValue>::new(TestProvider::default(), None);
-        let log = Log::new(addr(1), vec![], [0u8; 32].to_vec()).unwrap();
+    fn anonymous_filter_skips_unrelated_logs_from_the_same_emitter() {
+        let contract = addr(1);
+        let filter =
+            TronEventFilter::<_, AnonymousValue>::new(TestProvider::default(), Some(contract));
+        let logs = [
+            transfer_log(contract, addr(2), addr(3), 1),
+            Log::new(contract, vec![], [0; 32].to_vec()).unwrap(),
+            anonymous_value_log(contract, addr(4), 42),
+        ];
 
+        let events = filter.decode_logs(&logs).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].value, alloy_primitives::U256::from(42u64));
+    }
+
+    #[test]
+    fn malformed_named_event_returns_decode_error() {
+        let log = Log::new(addr(1), vec![Transfer::SIGNATURE_HASH], Vec::new()).unwrap();
         assert!(matches!(
-            filter.decode_logs(&[log]),
+            make_filter(None).decode_logs(&[log]),
             Err(ContractError::Abi(_))
         ));
     }

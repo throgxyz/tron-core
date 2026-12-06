@@ -1,6 +1,6 @@
 //! Contract call builder.
 
-use tron_primitives::{Address, Bytes, Trx};
+use tron_primitives::{Address, Bytes, Trc10Amount, Trx};
 use tron_rpc_types::{ContractType, RawTransaction, TransactionRequest, TriggerSmartContract};
 
 use crate::{
@@ -46,7 +46,7 @@ pub struct CallBuilder<P> {
     caller: Option<Address>,
     data: Bytes,
     call_value: Trx,
-    call_token_value: Trx,
+    call_token_value: Trc10Amount,
     token_id: i64,
     fee_limit: Option<Trx>,
     permission_id: Option<i32>,
@@ -60,7 +60,7 @@ impl<P: ContractReadProvider + Clone> CallBuilder<P> {
             caller: None,
             data,
             call_value: Trx::ZERO,
-            call_token_value: Trx::ZERO,
+            call_token_value: Trc10Amount::ZERO,
             token_id: 0,
             fee_limit: None,
             permission_id: None,
@@ -76,7 +76,7 @@ impl<P: ContractReadProvider + Clone> CallBuilder<P> {
 
     /// Attach a TRC10 token to the call.
     #[inline]
-    pub fn token(mut self, token_id: i64, value: Trx) -> Self {
+    pub fn token(mut self, token_id: i64, value: Trc10Amount) -> Self {
         self.token_id = token_id;
         self.call_token_value = value;
         self

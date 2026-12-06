@@ -12,12 +12,10 @@ use crate::types::contract::{ContractKind, Permission};
 pub struct AccountInfo {
     /// Account address.
     pub address: Address,
-    /// TRX balance.
-    pub balance: Trx,
+    // The balance exists only for a reported, activated account.
+    balance: Option<Trx>,
     /// Account name.
     pub name: String,
-    /// Whether the account is activated on-chain (vs. just a key).
-    pub is_activated: bool,
     /// Stake 2.0 frozen balances.
     pub frozen_v2: Vec<FreezeV2>,
     /// Stake 2.0 in-progress unfreezes.
@@ -31,19 +29,43 @@ pub struct AccountInfo {
 }
 
 impl AccountInfo {
-    /// Constructs account state from its identity, balance, and activation status.
-    /// Optional account data starts empty and can be populated by the caller.
-    pub fn new(address: Address, balance: Trx, is_activated: bool) -> Self {
+    /// Constructs an activated account with the balance reported by the node.
+    pub fn new(address: Address, balance: Trx) -> Self {
+        Self {
+            balance: Some(balance),
+            ..Self::unactivated(address)
+        }
+    }
+
+    /// Constructs the lookup result for an address with no on-chain account.
+    pub fn unactivated(address: Address) -> Self {
         Self {
             address,
-            balance,
+            balance: None,
             name: String::new(),
-            is_activated,
             frozen_v2: Vec::new(),
             unfrozen_v2: Vec::new(),
             votes: Vec::new(),
             permissions: AccountPermissions::default(),
             trc10_balances: HashMap::new(),
+        }
+    }
+
+    /// Whether the address has an on-chain account.
+    pub const fn is_activated(&self) -> bool {
+        self.balance.is_some()
+    }
+
+    /// The balance reported for an activated account.
+    pub const fn active_balance(&self) -> Option<Trx> {
+        self.balance
+    }
+
+    /// The TRX balance, or zero for an unactivated address.
+    pub const fn balance(&self) -> Trx {
+        match self.balance {
+            Some(balance) => balance,
+            None => Trx::ZERO,
         }
     }
 }

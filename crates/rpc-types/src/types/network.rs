@@ -37,18 +37,21 @@ pub struct NodeAddress {
     pub port: i32,
 }
 
-/// Selected fields from the chain's dynamic properties (head block info).
-///
-/// Returned by `TronProvider::get_dynamic_properties`.
+/// Chain properties reported by `TronProvider::get_dynamic_properties`.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ChainProperties {
-    /// Head block id (hex string as returned by the node).
-    pub head_block_id: String,
-    /// Head block number.
-    pub head_block_num: i64,
-    /// Head block timestamp (unix ms).
-    pub head_block_time_stamp: i64,
+    /// Height of the last solidified block.
+    pub last_solidified_block_number: i64,
+}
+
+impl ChainProperties {
+    /// Construct chain properties from the node's last solidified height.
+    pub const fn new(last_solidified_block_number: i64) -> Self {
+        Self {
+            last_solidified_block_number,
+        }
+    }
 }
 
 /// Bandwidth and energy net usage for an account.

@@ -9,7 +9,7 @@
 use core::marker::PhantomData;
 
 use alloy_sol_types::SolCall;
-use tron_primitives::{Address, Trx};
+use tron_primitives::{Address, Trc10Amount, Trx};
 use tron_rpc_types::RawTransaction;
 
 use crate::{
@@ -53,7 +53,7 @@ impl<P: ContractReadProvider + Clone, C: SolCall> TronCallBuilder<P, C> {
 
     /// Attach a TRC10 token to the call.
     #[inline]
-    pub fn token(self, token_id: i64, value: Trx) -> Self {
+    pub fn token(self, token_id: i64, value: Trc10Amount) -> Self {
         Self {
             inner: self.inner.token(token_id, value),
             _call: PhantomData,

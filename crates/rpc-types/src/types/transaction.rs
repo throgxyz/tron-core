@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use tron_primitives::{Address, Bytes, RecoverableSignature, Trx, TxId};
+use tron_primitives::{Address, Bytes, RecoverableSignature, Trc10Amount, Trx, TxId};
 
 use crate::{
     ResponseError,
@@ -21,7 +21,7 @@ use crate::{
 pub struct TransactionRequest {
     /// The contract (operation) being performed.
     pub contract: Option<ContractType>,
-    /// Maximum fee (energy + bandwidth) the sender will pay.
+    /// Caller-side smart contract Energy budget, expressed in sun.
     pub fee_limit: Option<Trx>,
     /// Optional memo / note (`raw.data`).
     pub memo: Option<Bytes>,
@@ -49,7 +49,7 @@ impl TransactionRequest {
         self
     }
 
-    /// Set the maximum fee (energy + bandwidth) the sender will pay.
+    /// Set the caller-side Energy budget for a smart contract transaction.
     pub fn with_fee_limit(mut self, fee_limit: Trx) -> Self {
         self.fee_limit = Some(fee_limit);
         self
@@ -82,18 +82,17 @@ impl TransactionRequest {
     }
 }
 
-/// A fully-populated, node-built, ready-to-sign transaction.
+/// A transaction payload without signatures or recorded execution results.
 ///
-/// Obtained from a transport after it calls a transaction-building endpoint.
-/// The node fills TAPOS, encodes `Transaction.raw`
-/// as protobuf, and returns the hash (`txid`) and the raw protobuf bytes.
+/// The transaction ID is derived from the encoded protobuf payload. A
+/// transaction builder is responsible for filling TAPOS and verifying that the
+/// payload matches the requested operation before signing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawTransaction {
     /// Expiration timestamp (unix ms).
     expiration: i64,
     /// Creation timestamp (unix ms).
     timestamp: i64,
-    has_execution_results: bool,
     /// `sha256(prost_encode(Transaction.raw))` — the exact bytes to sign.
     ///
     /// Private, and derived rather than assigned: see [`Self::from_node_encoded`].
@@ -106,25 +105,19 @@ pub struct RawTransaction {
 impl RawTransaction {
     /// Construct from the encoded `Transaction` a node built.
     ///
-    /// The id is always computed here, from the bytes that will actually be
-    /// broadcast — never taken from the node. A node that also states an id must
-    /// agree with that computation, otherwise the signature would cover one
-    /// transaction while another went out on the wire, which is exactly the
-    /// signature the caller never agreed to give. Pass an empty `claimed_tx_id`
-    /// when the response carries no id of its own.
-    ///
-    /// Public because the transport crates construct these, hidden because they
-    /// are the only callers. It cannot be used to smuggle in an id of one's
-    /// choosing: the id is derived from `encoded` on every call.
+    /// Computes the transaction ID from the encoded payload and checks
+    /// `claimed_tx_id` when supplied. Pass an empty slice for a response
+    /// without an ID. The transport builder checks that the payload's
+    /// operation matches the request.
     #[doc(hidden)]
     pub fn from_node_encoded(
         encoded: impl Into<Bytes>,
         claimed_tx_id: &[u8],
     ) -> Result<Self, ResponseError> {
-        Self::from_encoded(encoded.into(), claimed_tx_id).map(|decoded| decoded.raw)
+        Self::decode_unsigned(encoded.into(), claimed_tx_id)
     }
 
-    /// Decodes an unsigned, unexecuted protobuf transaction.
+    /// Decodes a protobuf transaction with no signatures or execution results.
     ///
     /// The raw data must round-trip exactly to preserve its transaction id.
     pub fn decode(encoded: impl Into<Bytes>) -> Result<Self, ResponseError> {
@@ -142,91 +135,18 @@ impl RawTransaction {
         let hex = raw_data_hex.strip_prefix("0x").unwrap_or(raw_data_hex);
         let data = hex::decode(hex)
             .map_err(|error| ResponseError::Malformed(format!("invalid raw_data_hex: {error}")))?;
-        let mut encoded = Vec::with_capacity(raw_data_field_size(data.len()) as usize);
-        encoded.push(0x0a); // Transaction.raw_data, field 1 (length-delimited).
-        prost::encode_length_delimiter(data.len(), &mut encoded)
-            .expect("a Vec can hold the protobuf length delimiter");
-        encoded.extend_from_slice(&data);
-        Self::decode_unsigned(encoded.into(), claimed_tx_id.as_slice())
+        let encoded = encode_envelope(&data, crate::proto::Transaction::default());
+        Self::decode_unsigned(encoded, claimed_tx_id.as_slice())
     }
 
     fn decode_unsigned(encoded: Bytes, claimed_tx_id: &[u8]) -> Result<Self, ResponseError> {
-        let decoded = Self::from_encoded(encoded, claimed_tx_id)?;
-
-        if !decoded.signatures.is_empty() {
+        let transaction = Transaction::from_node_encoded(encoded, claimed_tx_id)?;
+        if !transaction.signatures.is_empty() {
             return Err(ResponseError::Malformed(
                 "raw transaction carries signatures; use SignedTransaction::decode".into(),
             ));
         }
-        if decoded.raw.has_execution_results() {
-            return Err(ResponseError::Malformed(
-                "raw transaction carries execution results; use SignedTransaction::decode".into(),
-            ));
-        }
-        if !decoded.has_contract {
-            return Err(ResponseError::Malformed(
-                "transaction has no contract; these may be the bytes of an inner raw_data rather \
-                 than of a whole Transaction"
-                    .into(),
-            ));
-        }
-
-        Ok(decoded.raw)
-    }
-
-    fn from_encoded(
-        raw_proto: Bytes,
-        claimed_tx_id: &[u8],
-    ) -> Result<DecodedTransaction, ResponseError> {
-        use prost::Message as _;
-        use sha2::{Digest, Sha256};
-
-        let encoded_raw_data = extract_raw_data(raw_proto.as_ref())?;
-        let mut proto_tx = crate::proto::Transaction::decode(raw_proto.as_ref())?;
-        let signatures = proto_tx
-            .signature
-            .drain(..)
-            .map(|signature| {
-                RecoverableSignature::from_bytes(&signature).map_err(|e| {
-                    ResponseError::Malformed(format!("bad transaction signature: {e}"))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let has_results = !proto_tx.ret.is_empty();
-        let raw_data = proto_tx
-            .raw_data
-            .as_ref()
-            .ok_or_else(|| ResponseError::Malformed("transaction has no raw_data".into()))?;
-        if raw_data.encode_to_vec() != encoded_raw_data {
-            return Err(ResponseError::Malformed(
-                "raw_data contains fields or encoding this build cannot preserve".into(),
-            ));
-        }
-
-        let tx_id_bytes: [u8; 32] = Sha256::digest(encoded_raw_data).into();
-        let expiration = raw_data.expiration;
-        let timestamp = raw_data.timestamp;
-        let has_contract = !raw_data.contract.is_empty();
-
-        if !claimed_tx_id.is_empty() && claimed_tx_id != tx_id_bytes {
-            return Err(ResponseError::Malformed(
-                "node txid does not match the transaction it returned".into(),
-            ));
-        }
-
-        let raw = Self {
-            expiration,
-            timestamp,
-            has_execution_results: has_results,
-            tx_id: TxId::from(tx_id_bytes),
-            raw_proto: proto_tx.encode_to_vec().into(),
-        };
-
-        Ok(DecodedTransaction {
-            raw,
-            signatures,
-            has_contract,
-        })
+        transaction.signable_payload()
     }
 
     /// The transaction id — `sha256` of the encoded `Transaction.raw`.
@@ -244,13 +164,12 @@ impl RawTransaction {
         self.timestamp
     }
 
-    /// Whether the transaction carries recorded execution results.
+    /// An unsigned payload has no recorded execution results.
     pub const fn has_execution_results(&self) -> bool {
-        self.has_execution_results
+        false
     }
 
     /// Returns the protobuf transaction envelope without signatures.
-    /// Historical transactions retain their recorded execution results.
     pub fn encoded(&self) -> &[u8] {
         self.raw_proto.as_ref()
     }
@@ -264,30 +183,27 @@ impl RawTransaction {
     ///
     /// Recorded execution results are excluded from the wire size.
     pub fn estimate_bandwidth(&self, signature_count: u64) -> Result<u64, ResponseError> {
-        let raw_len = self.raw_data_bytes()?.len();
-        bandwidth_size(raw_data_field_size(raw_len), signature_count)
-            .ok_or_else(|| ResponseError::Malformed("bandwidth estimate overflows u64".into()))
+        estimate_payload_bandwidth(self.raw_data_bytes()?, signature_count)
     }
 
     /// Decodes the transaction contents.
     pub fn details(&self) -> Result<TransactionDetails, ResponseError> {
+        decode_details(self.raw_data_bytes()?)
+    }
+
+    fn to_proto_with_signatures(
+        &self,
+        signatures: &[RecoverableSignature],
+    ) -> Result<crate::proto::Transaction, ResponseError> {
         use prost::Message as _;
 
-        let raw_data = crate::proto::Transaction::decode(self.raw_proto.as_ref())?
-            .raw_data
-            .ok_or_else(|| ResponseError::Malformed("transaction has no raw_data".into()))?;
-
-        let contracts = raw_data
-            .contract
-            .into_iter()
-            .map(contract_details)
-            .collect::<Result<Vec<_>, ResponseError>>()?;
-
-        Ok(TransactionDetails {
-            fee_limit: Trx::from_sun_unchecked(raw_data.fee_limit),
-            memo: Bytes::from(raw_data.data),
-            contracts,
-        })
+        let mut tx = crate::proto::Transaction::decode(self.encoded())?;
+        tx.signature.extend(
+            signatures
+                .iter()
+                .map(|signature| signature.to_bytes().to_vec().into()),
+        );
+        Ok(tx)
     }
 
     /// Apply fee, memo, permission, and optional TAPOS overrides from a filled
@@ -297,10 +213,8 @@ impl RawTransaction {
     /// modified, and re-encoded; the `tx_id` (`sha256` of the new raw bytes) is
     /// recomputed so that the signature covers the updated payload.
     ///
-    /// The request's contract is not applied. Validate the node-built contract
-    /// against the request before applying these overrides. Sign the updated
-    /// transaction after calling this method. Historical transactions with
-    /// execution results cannot be modified.
+    /// The transport builder must verify the operation before applying these
+    /// overrides. Sign the new transaction ID after applying them.
     pub fn apply_request_fields(
         &mut self,
         request: &TransactionRequest,
@@ -319,11 +233,6 @@ impl RawTransaction {
             return Ok(());
         }
 
-        if self.has_execution_results() {
-            return Err(ResponseError::Malformed(
-                "cannot modify a transaction that has execution results".into(),
-            ));
-        }
         let mut tx = crate::proto::Transaction::decode(self.raw_proto.as_ref())?;
 
         if let Some(ref mut raw_data) = tx.raw_data {
@@ -369,6 +278,45 @@ impl RawTransaction {
         self.raw_proto = tx.encode_to_vec().into();
         Ok(())
     }
+}
+
+// Keep the original raw_data bytes intact when assembling an envelope from
+// an HTTP response. Re-encoding them through Prost can drop unknown fields.
+fn encode_envelope(raw_data: &[u8], envelope: crate::proto::Transaction) -> Bytes {
+    use prost::Message as _;
+
+    debug_assert!(envelope.raw_data.is_none());
+    let mut encoded = Vec::new();
+    encoded.push(0x0a); // Transaction.raw_data, field 1 (length-delimited).
+    prost::encode_length_delimiter(raw_data.len(), &mut encoded)
+        .expect("a Vec can hold the protobuf length delimiter");
+    encoded.extend_from_slice(raw_data);
+    envelope
+        .encode(&mut encoded)
+        .expect("a Vec can hold the transaction envelope");
+    encoded.into()
+}
+
+fn estimate_payload_bandwidth(raw_data: &[u8], signature_count: u64) -> Result<u64, ResponseError> {
+    bandwidth_size(raw_data_field_size(raw_data.len()), signature_count)
+        .ok_or_else(|| ResponseError::Malformed("bandwidth estimate overflows u64".into()))
+}
+
+fn decode_details(encoded: &[u8]) -> Result<TransactionDetails, ResponseError> {
+    use prost::Message as _;
+
+    let raw_data = crate::proto::transaction::Raw::decode(encoded)?;
+    let contracts = raw_data
+        .contract
+        .into_iter()
+        .map(contract_details)
+        .collect::<Result<Vec<_>, ResponseError>>()?;
+
+    Ok(TransactionDetails {
+        fee_limit: Trx::from_sun_unchecked(raw_data.fee_limit),
+        memo: Bytes::from(raw_data.data),
+        contracts,
+    })
 }
 
 fn extract_raw_data(encoded: &[u8]) -> Result<&[u8], ResponseError> {
@@ -532,7 +480,11 @@ impl TransactionContractDetails {
                     contract_address: address(&value.contract_address)?,
                     data: value.data.into(),
                     call_value: amount(value.call_value)?,
-                    call_token_value: amount(value.call_token_value)?,
+                    call_token_value: Trc10Amount::from_raw(value.call_token_value).map_err(
+                        |error| {
+                            ResponseError::Malformed(format!("bad TRC-10 call amount: {error}"))
+                        },
+                    )?,
                     token_id: value.token_id,
                 })
             }
@@ -542,25 +494,63 @@ impl TransactionContractDetails {
     }
 }
 
-/// A signed transaction ready to broadcast.
+/// A transaction with at least one signature and no recorded execution results.
+///
+/// Signatures must cover the transaction id. The node checks account authorization.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedTransaction {
-    /// The signed raw transaction.
-    pub raw: RawTransaction,
-    /// One signature per signer (multisig may have more than one).
-    pub signatures: Vec<RecoverableSignature>,
+    raw: RawTransaction,
+    signatures: Vec<RecoverableSignature>,
 }
 
 impl SignedTransaction {
-    pub(crate) fn from_node_encoded(
-        encoded: impl Into<Bytes>,
-        claimed_tx_id: &[u8],
+    /// Attach signatures to an unsigned transaction payload.
+    ///
+    /// Every signature must have been generated over `raw.tx_id()`. Signature
+    /// permissions are checked by the node for the transaction's account.
+    pub fn new(
+        raw: RawTransaction,
+        signatures: Vec<RecoverableSignature>,
     ) -> Result<Self, ResponseError> {
-        let decoded = RawTransaction::from_encoded(encoded.into(), claimed_tx_id)?;
-        Ok(Self {
-            raw: decoded.raw,
-            signatures: decoded.signatures,
-        })
+        let signed = Self { raw, signatures };
+        signed.validate_for_broadcast()?;
+        Ok(signed)
+    }
+
+    /// Check that at least one signature is attached.
+    /// Account authorization is evaluated by the node.
+    pub fn validate_for_broadcast(&self) -> Result<(), ResponseError> {
+        if self.signatures.is_empty() {
+            return Err(ResponseError::Malformed(
+                "a signed transaction requires a signature".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The ID of the payload covered by the signatures.
+    pub fn tx_id(&self) -> TxId {
+        self.raw.tx_id()
+    }
+
+    /// Borrow the signed payload.
+    pub const fn raw(&self) -> &RawTransaction {
+        &self.raw
+    }
+
+    /// Take the payload and discard its signatures before editing it.
+    pub fn into_raw(self) -> RawTransaction {
+        self.raw
+    }
+
+    /// The signatures attached to this payload.
+    pub fn signatures(&self) -> &[RecoverableSignature] {
+        &self.signatures
+    }
+
+    /// Append a multisig signature generated over [`Self::tx_id`].
+    pub fn push_signature(&mut self, signature: RecoverableSignature) {
+        self.signatures.push(signature);
     }
 
     /// Decodes a signed protobuf transaction.
@@ -577,30 +567,13 @@ impl SignedTransaction {
     }
 
     fn decode_checked(encoded: Bytes, claimed_tx_id: &[u8]) -> Result<Self, ResponseError> {
-        let decoded = RawTransaction::from_encoded(encoded, claimed_tx_id)?;
-        if !decoded.has_contract {
-            return Err(ResponseError::Malformed(
-                "transaction has no contract".into(),
-            ));
-        }
-        Ok(Self {
-            raw: decoded.raw,
-            signatures: decoded.signatures,
-        })
+        Transaction::from_node_encoded(encoded, claimed_tx_id)?.try_into()
     }
 
     /// Builds the protobuf transaction.
     #[doc(hidden)]
     pub fn to_proto(&self) -> Result<crate::proto::Transaction, ResponseError> {
-        use prost::Message as _;
-
-        let mut tx = crate::proto::Transaction::decode(self.raw.raw_proto.as_ref())?;
-        tx.signature.extend(
-            self.signatures
-                .iter()
-                .map(|signature| signature.to_bytes().to_vec().into()),
-        );
-        Ok(tx)
+        self.raw.to_proto_with_signatures(&self.signatures)
     }
 
     /// Encodes the complete protobuf transaction.
@@ -629,10 +602,169 @@ impl SignedTransaction {
     }
 }
 
-struct DecodedTransaction {
-    raw: RawTransaction,
+/// A transaction as returned by a node, including any signatures and execution results.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transaction {
+    encoded: Bytes,
+    tx_id: TxId,
+    expiration: i64,
+    timestamp: i64,
+    has_execution_results: bool,
     signatures: Vec<RecoverableSignature>,
-    has_contract: bool,
+}
+
+impl Transaction {
+    /// Decode a node's protobuf transaction, retaining its original bytes.
+    pub fn decode(encoded: impl Into<Bytes>) -> Result<Self, ResponseError> {
+        Self::from_node_encoded(encoded, &[])
+    }
+
+    /// Decode a protobuf transaction and verify the expected transaction id.
+    pub fn decode_with_tx_id(
+        encoded: impl Into<Bytes>,
+        expected_tx_id: TxId,
+    ) -> Result<Self, ResponseError> {
+        Self::from_node_encoded(encoded, expected_tx_id.as_slice())
+    }
+
+    pub(crate) fn from_node_encoded(
+        encoded: impl Into<Bytes>,
+        claimed_tx_id: &[u8],
+    ) -> Result<Self, ResponseError> {
+        use prost::Message as _;
+        use sha2::{Digest, Sha256};
+
+        let encoded = encoded.into();
+        let raw_data_bytes = extract_raw_data(&encoded)?;
+        let proto = crate::proto::Transaction::decode(encoded.as_ref())?;
+        let raw_data = proto
+            .raw_data
+            .ok_or_else(|| ResponseError::Malformed("transaction has no raw_data".into()))?;
+        if raw_data.contract.is_empty() {
+            return Err(ResponseError::Malformed(
+                "transaction has no contract".into(),
+            ));
+        }
+        let tx_id_bytes: [u8; 32] = Sha256::digest(raw_data_bytes).into();
+        if !claimed_tx_id.is_empty() && claimed_tx_id != tx_id_bytes {
+            return Err(ResponseError::Malformed(
+                "node txid does not match the transaction it returned".into(),
+            ));
+        }
+        let signatures = proto
+            .signature
+            .iter()
+            .map(|signature| {
+                RecoverableSignature::from_bytes(signature).map_err(|e| {
+                    ResponseError::Malformed(format!("bad transaction signature: {e}"))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(Self {
+            encoded,
+            tx_id: TxId::from(tx_id_bytes),
+            expiration: raw_data.expiration,
+            timestamp: raw_data.timestamp,
+            has_execution_results: !proto.ret.is_empty(),
+            signatures,
+        })
+    }
+
+    pub(crate) fn from_raw_data(
+        raw_data: &[u8],
+        signatures: Vec<prost::bytes::Bytes>,
+        results: Vec<crate::proto::transaction::Result>,
+        expected_tx_id: TxId,
+    ) -> Result<Self, ResponseError> {
+        let envelope = crate::proto::Transaction {
+            raw_data: None,
+            signature: signatures,
+            ret: results,
+        };
+        Self::decode_with_tx_id(encode_envelope(raw_data, envelope), expected_tx_id)
+    }
+
+    fn signable_payload(&self) -> Result<RawTransaction, ResponseError> {
+        use prost::Message as _;
+
+        if self.has_execution_results {
+            return Err(ResponseError::Malformed(
+                "cannot use an executed transaction with recorded execution results as a signable payload".into(),
+            ));
+        }
+        let raw_data_bytes = self.raw_data_bytes()?;
+        if crate::proto::transaction::Raw::decode(raw_data_bytes)?.encode_to_vec() != raw_data_bytes
+        {
+            return Err(ResponseError::Malformed(
+                "raw_data contains fields or encoding this build cannot preserve".into(),
+            ));
+        }
+        Ok(RawTransaction {
+            expiration: self.expiration,
+            timestamp: self.timestamp,
+            tx_id: self.tx_id,
+            raw_proto: encode_envelope(raw_data_bytes, crate::proto::Transaction::default()),
+        })
+    }
+
+    /// The transaction id, derived from the encoded transaction payload.
+    pub fn tx_id(&self) -> TxId {
+        self.tx_id
+    }
+
+    /// Expiration encoded in the transaction, in Unix milliseconds.
+    pub const fn expiration(&self) -> i64 {
+        self.expiration
+    }
+
+    /// Creation time encoded in the transaction, in Unix milliseconds.
+    pub const fn timestamp(&self) -> i64 {
+        self.timestamp
+    }
+
+    /// Signatures returned by the node.
+    pub fn signatures(&self) -> &[RecoverableSignature] {
+        &self.signatures
+    }
+
+    /// Whether the node reported execution results in the transaction envelope.
+    pub const fn has_execution_results(&self) -> bool {
+        self.has_execution_results
+    }
+
+    /// The exact inner protobuf bytes hashed to obtain the transaction id.
+    pub fn raw_data_bytes(&self) -> Result<&[u8], ResponseError> {
+        extract_raw_data(&self.encoded)
+    }
+
+    /// Decode the transaction contents understood by this version.
+    pub fn details(&self) -> Result<TransactionDetails, ResponseError> {
+        decode_details(self.raw_data_bytes()?)
+    }
+
+    /// Estimate bandwidth with the reported signatures, excluding execution results.
+    pub fn estimate_bandwidth(&self) -> u64 {
+        estimate_payload_bandwidth(
+            self.raw_data_bytes()
+                .expect("a decoded transaction has raw_data"),
+            self.signatures.len() as u64,
+        )
+        .expect("a decoded transaction and its signatures fit in the bandwidth estimate")
+    }
+
+    /// Return the encoded envelope, retaining fields this version does not understand.
+    pub fn encode(&self) -> Result<Bytes, ResponseError> {
+        Ok(self.encoded.clone())
+    }
+}
+
+impl TryFrom<Transaction> for SignedTransaction {
+    type Error = ResponseError;
+
+    fn try_from(transaction: Transaction) -> Result<Self, Self::Error> {
+        Self::new(transaction.signable_payload()?, transaction.signatures)
+    }
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -777,7 +909,11 @@ mod tests {
     fn every_signature_costs_the_same_number_of_bytes() {
         let mut tx = signed(RAW_DATA_A, SIGNATURE_A);
         let one = tx.encoded_len();
-        tx.signatures.push(tx.signatures[0]);
+        let id = tx.tx_id();
+        let signature = tx.signatures()[0];
+        tx.push_signature(signature);
+        assert_eq!(tx.tx_id(), id);
+        assert_eq!(tx.signatures(), &[signature, signature]);
 
         assert_eq!(tx.encoded_len() - one, 67);
     }
@@ -843,6 +979,22 @@ mod tests {
     }
 
     #[test]
+    fn the_signing_constructor_requires_at_least_one_signature() {
+        let tx = signed(RAW_DATA_A, SIGNATURE_A);
+        assert!(SignedTransaction::new(tx.raw().clone(), Vec::new()).is_err());
+    }
+
+    #[test]
+    fn only_query_decode_accepts_a_missing_signature() {
+        let encoded = node_tx(9, 8);
+        let transaction = Transaction::decode(encoded.clone()).unwrap();
+        let id = transaction.tx_id();
+        assert!(transaction.signatures().is_empty());
+        assert!(SignedTransaction::decode_with_tx_id(encoded, id).is_err());
+        assert!(SignedTransaction::try_from(transaction).is_err());
+    }
+
+    #[test]
     fn raw_decode_rejects_signatures_but_signed_decode_separates_them() {
         let mut proto_tx = crate::proto::Transaction::decode(node_tx(9, 8).as_slice()).unwrap();
         let mut signature = vec![1u8; 65];
@@ -855,7 +1007,9 @@ mod tests {
             Err(ResponseError::Malformed(message)) if message.contains("signatures")
         ));
 
-        let signed = SignedTransaction::decode(encoded).unwrap();
+        let transaction = Transaction::decode(encoded.clone()).unwrap();
+        let signed = SignedTransaction::decode_with_tx_id(encoded, transaction.tx_id()).unwrap();
+        assert_eq!(SignedTransaction::try_from(transaction).unwrap(), signed);
         assert_eq!(signed.signatures.len(), 1);
         let raw_proto = crate::proto::Transaction::decode(signed.raw.encoded()).unwrap();
         assert!(raw_proto.signature.is_empty());
@@ -865,7 +1019,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_decode_rejects_results_while_signed_decode_preserves_them() {
+    fn only_query_decode_preserves_execution_results() {
         let mut proto_tx = crate::proto::Transaction::decode(node_tx(9, 8).as_slice()).unwrap();
         proto_tx
             .ret
@@ -877,12 +1031,13 @@ mod tests {
             Err(ResponseError::Malformed(message)) if message.contains("execution results")
         ));
 
-        let signed = SignedTransaction::decode(encoded).unwrap();
-        let raw_proto = crate::proto::Transaction::decode(signed.raw.encoded()).unwrap();
-        assert_eq!(raw_proto.ret.len(), 1);
+        assert!(SignedTransaction::decode(encoded.clone()).is_err());
+        let transaction = Transaction::decode(encoded).unwrap();
+        assert!(transaction.has_execution_results());
         let complete =
-            crate::proto::Transaction::decode(signed.encode().unwrap().as_ref()).unwrap();
+            crate::proto::Transaction::decode(transaction.encode().unwrap().as_ref()).unwrap();
         assert_eq!(complete.ret.len(), 1);
+        assert!(SignedTransaction::try_from(transaction).is_err());
     }
 
     #[test]
@@ -897,7 +1052,7 @@ mod tests {
     }
 
     #[test]
-    fn decode_rejects_a_raw_field_this_build_would_drop() {
+    fn query_preserves_unknown_raw_fields_but_signing_rejects_them() {
         let raw = crate::proto::transaction::Raw {
             contract: vec![crate::proto::transaction::Contract::default()],
             ..Default::default()
@@ -908,8 +1063,17 @@ mod tests {
         let mut encoded = vec![0x0a, raw_bytes.len() as u8];
         encoded.extend_from_slice(&raw_bytes);
 
+        let transaction = Transaction::decode(encoded.clone()).unwrap();
+        assert_eq!(transaction.raw_data_bytes().unwrap(), raw_bytes);
+        assert_eq!(transaction.encode().unwrap().as_ref(), encoded);
+        assert_eq!(transaction.details().unwrap().contracts.len(), 1);
+        assert!(Transaction::decode_with_tx_id(encoded.clone(), TxId::ZERO).is_err());
         assert!(matches!(
-            SignedTransaction::decode(encoded),
+            SignedTransaction::try_from(transaction),
+            Err(ResponseError::Malformed(message)) if message.contains("cannot preserve")
+        ));
+        assert!(matches!(
+            RawTransaction::decode(encoded),
             Err(ResponseError::Malformed(message)) if message.contains("cannot preserve")
         ));
     }
@@ -934,7 +1098,8 @@ mod tests {
         let err = RawTransaction::decode(encoded.clone()).unwrap_err();
         assert!(matches!(err, ResponseError::Malformed(ref m) if m.contains("no contract")));
 
-        assert!(RawTransaction::from_node_encoded(encoded, &[]).is_ok());
+        assert!(RawTransaction::from_node_encoded(encoded.clone(), &[]).is_err());
+        assert!(Transaction::decode(encoded).is_err());
     }
 
     fn details_of(contract: crate::proto::transaction::Contract) -> TransactionDetails {
@@ -1051,22 +1216,6 @@ mod tests {
         let empty = crate::proto::Transaction::default().encode_to_vec();
         let err = RawTransaction::from_node_encoded(empty, &[]).unwrap_err();
         assert!(matches!(err, ResponseError::Malformed(ref m) if m.contains("raw_data")));
-    }
-
-    #[test]
-    fn permission_id_is_never_dropped_on_the_floor() {
-        let tx = crate::proto::Transaction {
-            raw_data: Some(crate::proto::transaction::Raw::default()),
-            ..Default::default()
-        };
-        let mut raw = RawTransaction::from_node_encoded(tx.encode_to_vec(), &[]).unwrap();
-
-        let request = TransactionRequest {
-            permission_id: Some(2),
-            ..Default::default()
-        };
-        let err = raw.apply_request_fields(&request).unwrap_err();
-        assert!(matches!(err, ResponseError::Malformed(ref m) if m.contains("permission_id")));
     }
 
     #[test]

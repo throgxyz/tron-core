@@ -1,8 +1,8 @@
 //! Transaction receipt / log types.
 
-use tron_primitives::{Address, Log, Trx, TxId};
+use tron_primitives::{Address, Bytes, Log, Trx, TxId};
 
-/// Receipt returned after a transaction is confirmed on-chain.
+/// Execution receipt for a transaction included in a block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TransactionInfo {
@@ -12,22 +12,15 @@ pub struct TransactionInfo {
     pub block_number: i64,
     /// Block timestamp (unix ms).
     pub block_timestamp: i64,
-    /// Overall success/failure status.
-    pub status: TxStatus,
+    reported_status: TxStatus,
+    vm_status: ContractResult,
+    confirmation: ReceiptConfirmation,
     /// Total TRX the chain charged for the transaction.
     pub fee: Trx,
-    /// Total energy consumed.
-    pub energy_usage_total: i64,
-    /// Energy fee paid (burned TRX).
-    pub energy_fee: Trx,
-    /// Bandwidth consumed.
-    pub net_usage: i64,
-    /// Bandwidth fee paid (burned TRX).
-    pub net_fee: Trx,
-    /// Resource usage exactly as the chain reported it.
+    /// Energy and bandwidth usage and fees from the receipt.
     pub receipt: ResourceReceipt,
-    /// Detailed contract execution result.
-    pub contract_result: ContractResult,
+    /// Raw return or revert data from the wire receipt's `contractResult` array.
+    pub return_data: Vec<Bytes>,
     /// Deployed contract address (populated for deploy transactions).
     pub contract_address: Option<Address>,
     /// Emitted event logs.
@@ -39,9 +32,8 @@ pub struct TransactionInfo {
 }
 
 impl TransactionInfo {
-    /// Constructs a confirmed receipt from the transaction and its execution result.
-    /// A failing contract result overrides a successful top-level status.
-    /// The top-level energy and bandwidth totals come from `receipt`.
+    /// Constructs an included receipt with a zero total fee.
+    /// Use [`Self::new_with_fee`] when the node reported a total fee.
     pub fn new(
         tx_id: TxId,
         block_number: i64,
@@ -50,22 +42,38 @@ impl TransactionInfo {
         contract_result: ContractResult,
         receipt: ResourceReceipt,
     ) -> Self {
+        Self::new_with_fee(
+            tx_id,
+            block_number,
+            block_timestamp,
+            status,
+            contract_result,
+            Trx::ZERO,
+            receipt,
+        )
+    }
+
+    /// Constructs an included receipt with the total fee reported by the node.
+    /// Use [`Self::with_confirmation`] when a provider queried solidified state.
+    pub fn new_with_fee(
+        tx_id: TxId,
+        block_number: i64,
+        block_timestamp: i64,
+        status: TxStatus,
+        contract_result: ContractResult,
+        fee: Trx,
+        receipt: ResourceReceipt,
+    ) -> Self {
         Self {
             tx_id,
             block_number,
             block_timestamp,
-            status: if contract_result.is_failure() {
-                TxStatus::Failed
-            } else {
-                status
-            },
-            fee: Trx::ZERO,
-            energy_usage_total: receipt.energy_usage_total,
-            energy_fee: receipt.energy_fee,
-            net_usage: receipt.net_usage,
-            net_fee: receipt.net_fee,
+            reported_status: status,
+            vm_status: contract_result,
+            confirmation: ReceiptConfirmation::Included,
+            fee,
             receipt,
-            contract_result,
+            return_data: Vec::new(),
             contract_address: None,
             logs: Vec::new(),
             internal_transactions: Vec::new(),
@@ -73,10 +81,71 @@ impl TransactionInfo {
         }
     }
 
-    /// Returns whether execution succeeded.
-    pub fn is_success(&self) -> bool {
-        matches!(self.status, TxStatus::Success)
+    /// Confirmation level established by the query that supplied this receipt.
+    pub const fn confirmation(&self) -> ReceiptConfirmation {
+        self.confirmation
     }
+
+    /// Set the confirmation level established by the provider.
+    pub const fn with_confirmation(mut self, confirmation: ReceiptConfirmation) -> Self {
+        self.confirmation = confirmation;
+        self
+    }
+
+    /// The transaction status reported in the node response.
+    pub const fn reported_status(&self) -> TxStatus {
+        self.reported_status
+    }
+
+    /// The effective execution status. A failing TVM result also fails execution.
+    pub const fn status(&self) -> TxStatus {
+        if self.vm_status.is_failure() {
+            TxStatus::Failed
+        } else {
+            self.reported_status
+        }
+    }
+
+    /// Returns the TVM execution status reported by the node.
+    pub const fn vm_status(&self) -> ContractResult {
+        self.vm_status
+    }
+
+    /// Total energy consumed.
+    pub const fn energy_usage_total(&self) -> i64 {
+        self.receipt.energy_usage_total
+    }
+
+    /// Energy fee charged by burning TRX.
+    pub const fn energy_fee(&self) -> Trx {
+        self.receipt.energy_fee
+    }
+
+    /// Bandwidth consumed.
+    pub const fn net_usage(&self) -> i64 {
+        self.receipt.net_usage
+    }
+
+    /// Bandwidth fee charged by burning TRX.
+    pub const fn net_fee(&self) -> Trx {
+        self.receipt.net_fee
+    }
+
+    /// Returns whether the transaction executed successfully, including system contracts
+    /// whose TVM execution status is [`ContractResult::Default`].
+    pub fn is_success(&self) -> bool {
+        matches!(self.status(), TxStatus::Success)
+    }
+}
+
+/// What the receipt's query establishes about block confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReceiptConfirmation {
+    /// The block is included. The query did not establish solidification.
+    Included,
+    /// The receipt was read from the solidified chain.
+    Solidified,
 }
 
 /// Top-level transaction status.

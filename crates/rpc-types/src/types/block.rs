@@ -44,8 +44,8 @@ impl BlockInfo {
 
     /// `ref_block_hash` = bytes 8..16 of the block id.
     ///
-    /// The block id is itself `sha256(block_header.raw_data)`, which is already
-    /// captured in [`BlockInfo::hash`], so we slice it directly.
+    /// TRON replaces the first eight bytes of the header digest with the block
+    /// number. TAPOS reads directly from the next eight bytes of the block ID.
     pub fn ref_block_hash(&self) -> [u8; 8] {
         let mut out = [0u8; 8];
         out.copy_from_slice(&self.hash.as_slice()[8..16]);

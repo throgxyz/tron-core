@@ -1,7 +1,7 @@
 //! TRX amount type.
 //!
 //! TRON denominates value in *sun*, where `1 TRX = 1_000_000 sun`. [`Trx`]
-//! wraps an `i64` sun value to match the protobuf `sint64` representation.
+//! wraps an `i64` sun value to match the protocol's signed amount fields.
 
 use core::{
     fmt,
@@ -72,6 +72,28 @@ impl Trx {
             return None;
         }
         self.0.checked_sub(rhs.0).filter(|&v| v >= 0).map(Trx)
+    }
+}
+
+/// A TRC-10 amount in the token's smallest unit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Trc10Amount(i64);
+
+impl Trc10Amount {
+    /// Zero token units.
+    pub const ZERO: Self = Self(0);
+
+    /// Construct a token amount from its smallest units.
+    pub const fn from_raw(units: i64) -> Result<Self, AmountError> {
+        if units < 0 {
+            return Err(AmountError::Negative(units));
+        }
+        Ok(Self(units))
+    }
+
+    /// Return the unscaled amount used by the TRON protocol.
+    pub const fn as_raw(self) -> i64 {
+        self.0
     }
 }
 

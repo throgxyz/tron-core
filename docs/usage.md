@@ -57,7 +57,26 @@ fn add_memo(raw_data_hex: &str, node_id: TxId) -> Result<TxId, ResponseError> {
 }
 ```
 
-`RawTransaction::decode` accepts a complete unsigned transaction envelope. `from_raw_data_hex` accepts the inner transaction bytes from an HTTP response and checks the transaction ID. Sign the new ID after changing any signed fields. `details()?.contracts` exposes the contract kind and owner. `decode_operation` reads the parameters of a TRX transfer, TRC-10 transfer, account creation, or smart contract call. Use `SignedTransaction::decode_with_tx_id` to check that a complete envelope matches the requested transaction. Public constructors let adapters create models for accounts, receipts, witnesses, nodes, exchange pairs, and tokens. The `test-utils` feature provides test fixtures.
+`RawTransaction::decode` accepts an unsigned transaction envelope.
+`RawTransaction::from_raw_data_hex` accepts the inner transaction bytes from an
+HTTP response and checks the transaction ID. Sign the new ID after changing
+any signed fields.
+
+Use `Transaction::decode_with_tx_id` for a node lookup. It can include execution
+results or omit signatures. Use `SignedTransaction::decode_with_tx_id` for an
+envelope with at least one signature and no execution results.
+
+`details()?.contracts` exposes the operation kind and owner. `decode_operation`
+reads parameters for a TRX transfer, TRC-10 transfer, account creation, or smart
+contract call. Public constructors let adapters build domain models. The
+`test-utils` feature provides test fixtures.
+
+For account lookup results, `active_balance()` distinguishes an unactivated
+address (`None`) from an activated account with zero TRX (`Some(Trx::ZERO)`).
+For receipts, `confirmation()` distinguishes inclusion from solidification.
+`status()` reports the effective execution outcome, `reported_status()`
+exposes the node's top-level status, and `vm_status()` gives the TVM result.
+Energy and bandwidth getters read from the same `ResourceReceipt`.
 
 ## 4. `tron-signer`
 
@@ -65,11 +84,14 @@ fn add_memo(raw_data_hex: &str, node_id: TxId) -> Result<TxId, ResponseError> {
 
 ```rust
 use tron_rpc_types::{RawTransaction, SignedTransaction};
-use tron_signer::{LocalSigner, SignerError, TronSignerSync};
+use tron_signer::{LocalSigner, TronSignerSync};
 
-fn sign(signer: &LocalSigner, raw: RawTransaction) -> Result<SignedTransaction, SignerError> {
+fn sign(
+    signer: &LocalSigner,
+    raw: RawTransaction,
+) -> Result<SignedTransaction, Box<dyn std::error::Error>> {
     let signature = signer.sign_hash_sync(&raw.tx_id())?;
-    Ok(SignedTransaction { raw, signatures: vec![signature] })
+    Ok(SignedTransaction::new(raw, vec![signature])?)
 }
 ```
 

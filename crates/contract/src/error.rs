@@ -93,7 +93,7 @@ pub enum ContractError {
 
     /// The transaction was confirmed on-chain but its execution did not succeed
     /// (reverted, ran out of energy, etc.). Carries the full receipt.
-    #[error("transaction confirmed but execution failed: {:?}", .0.contract_result)]
+    #[error("transaction confirmed but execution failed: {:?}", .0.vm_status())]
     ExecutionFailed(Box<TransactionInfo>),
 }
 

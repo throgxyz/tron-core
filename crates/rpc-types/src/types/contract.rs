@@ -3,7 +3,7 @@
 use std::{collections::HashMap, fmt};
 
 use tron_abi::TronAbi;
-use tron_primitives::{Address, B256, Bytes, ResourceCode, Trx};
+use tron_primitives::{Address, B256, Bytes, ResourceCode, Trc10Amount, Trx};
 
 /// All TRON native contract types. Discriminants mirror the protobuf
 /// `Transaction.Contract.ContractType` enum.
@@ -543,8 +543,8 @@ pub struct TriggerSmartContract {
     pub call_value: Trx,
     /// ABI-encoded selector + arguments.
     pub data: Bytes,
-    /// TRC10 token value sent with the call.
-    pub call_token_value: Trx,
+    /// TRC-10 token amount sent with the call, in the token's smallest unit.
+    pub call_token_value: Trc10Amount,
     /// TRC10 token id sent with the call.
     pub token_id: i64,
 }
@@ -746,8 +746,8 @@ pub struct ParticipateAssetIssueContract {
     pub to_address: Address,
     /// Numeric token ID as a string (e.g. `"1000001"`).
     pub token_id: String,
-    /// Amount of TRX in sun to spend.
-    pub amount: i64,
+    /// Amount of TRX to spend.
+    pub amount: Trx,
 }
 
 /// Release TRC10 tokens that were locked as frozen supply during issuance.
@@ -789,11 +789,7 @@ pub struct TransferAssetContract {
     pub amount: i64,
 }
 
-/// Activate a new account by sending TRX to it.
-///
-/// On TRON, accounts that have never received funds do not exist on-chain.
-/// Sending this contract creates the account and transfers a small amount of
-/// TRX in one atomic operation.
+/// Activate a new on-chain account and charge the creator the activation fee.
 #[derive(Clone, Debug)]
 pub struct CreateAccountContract {
     /// Payer / creator address.
@@ -1220,7 +1216,7 @@ mod tests {
             owner_address: a,
             to_address: a,
             token_id: "1000001".into(),
-            amount: 1_000_000,
+            amount: Trx::from_sun(1_000_000).unwrap(),
         });
         assert_eq!(c.owner_address(), a);
 

@@ -26,12 +26,12 @@ pub enum AddressError {
     Hex(#[from] hex::FromHexError),
 }
 
-/// Errors produced when constructing a [`Trx`](crate::Trx) amount.
+/// Errors produced when constructing an amount.
 #[derive(thiserror::Error, Debug)]
 #[non_exhaustive]
 pub enum AmountError {
     /// A negative value was supplied where only non-negative amounts are valid.
-    #[error("negative amount is invalid: {0} sun")]
+    #[error("negative amount is invalid: {0}")]
     Negative(i64),
 
     /// The string did not contain a valid decimal TRX amount.

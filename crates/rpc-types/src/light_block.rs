@@ -1,12 +1,11 @@
 //! Wire-compatible protobuf views used by block-summary RPCs.
 //!
-//! TRON's block endpoints return every transaction in the block, while the
-//! public provider methods in this crate return only [`BlockInfo`]. Omitting
-//! protobuf field `1` from these views lets prost skip the transaction payload
-//! without allocating or decoding nested messages.
+//! A node can include full transactions in block responses. These views let
+//! providers return [`BlockInfo`] while Prost skips the transaction payload.
 
 use prost::Message;
-use tron_primitives::{Address, B256, Bytes};
+use sha2::{Digest, Sha256};
+use tron_primitives::{Address, B256};
 
 use crate::{error::ResponseError, types::BlockInfo};
 
@@ -20,8 +19,10 @@ pub struct BlockSummaryProto {
 
 #[derive(Clone, PartialEq, Message)]
 struct BlockHeaderSummaryProto {
-    #[prost(message, optional, tag = "1")]
-    raw_data: Option<BlockHeaderRawSummaryProto>,
+    // A nested message has the same wire encoding as bytes. Keep the original
+    // header, including fields this summary does not decode, for block IDs.
+    #[prost(bytes = "bytes", optional, tag = "1")]
+    raw_data: Option<prost::bytes::Bytes>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -52,10 +53,11 @@ impl BlockSummaryProto {
     ///
     /// TRON answers a lookup that matched nothing with an entirely empty message
     /// rather than an error. Only that counts as absent: an answer carrying a block
-    /// id but no header is a broken one, not a missing block.
+    /// id but no header is a broken one, not a missing block. When a lookup
+    /// specifies an ID, verify it against the original header bytes.
     pub fn into_block_lookup(
         self,
-        fallback_hash: Option<B256>,
+        requested_id: Option<B256>,
     ) -> Result<Option<BlockInfo>, ResponseError> {
         if self.block_header.is_none() {
             if self.block_id.is_empty() {
@@ -67,26 +69,29 @@ impl BlockSummaryProto {
             ));
         }
 
-        self.into_block_info(fallback_hash).map(Some)
+        self.into_block_info(requested_id).map(Some)
     }
 
-    pub fn into_block_info(self, fallback_hash: Option<B256>) -> Result<BlockInfo, ResponseError> {
+    pub fn into_block_info(self, requested_id: Option<B256>) -> Result<BlockInfo, ResponseError> {
         let header = self
             .block_header
             .ok_or_else(|| ResponseError::Malformed("missing block_header".into()))?;
-        let raw = header
+        let raw_bytes = header
             .raw_data
             .ok_or_else(|| ResponseError::Malformed("missing block_header.raw_data".into()))?;
+        let raw = BlockHeaderRawSummaryProto::decode(raw_bytes.as_ref())?;
 
-        let hash = if self.block_id.is_empty() {
-            fallback_hash.ok_or_else(|| ResponseError::Malformed("missing blockid".into()))?
+        let reported_id = optional_hash(&self.block_id, "blockid")?;
+        let hash = if let Some(requested) = requested_id {
+            let derived = block_id(&raw_bytes, raw.number);
+            if requested != derived || reported_id.is_some_and(|reported| reported != derived) {
+                return Err(ResponseError::Malformed(
+                    "node returned a different block id".into(),
+                ));
+            }
+            derived
         } else {
-            let bytes = Bytes::from(self.block_id);
-            let block_id: [u8; 32] = bytes
-                .as_ref()
-                .try_into()
-                .map_err(|_| ResponseError::Malformed("blockid must be 32 bytes".into()))?;
-            B256::from(block_id)
+            reported_id.ok_or_else(|| ResponseError::Malformed("missing blockid".into()))?
         };
 
         Ok(BlockInfo {
@@ -99,6 +104,12 @@ impl BlockSummaryProto {
             version: Some(raw.version),
         })
     }
+}
+
+fn block_id(raw_header: &[u8], number: i64) -> B256 {
+    let mut hash: [u8; 32] = Sha256::digest(raw_header).into();
+    hash[..8].copy_from_slice(&number.to_be_bytes());
+    B256::from(hash)
 }
 
 fn optional_hash(bytes: &[u8], field: &str) -> Result<Option<B256>, ResponseError> {
@@ -189,7 +200,7 @@ mod tests {
         };
 
         let light = BlockSummaryProto::decode(full.encode_to_vec().as_slice()).unwrap();
-        let info = light.into_block_info(Some(B256::ZERO)).unwrap();
+        let info = light.into_block_info(Some(block_id(&[], 0))).unwrap();
 
         assert_eq!(info.parent_hash, None);
         assert_eq!(info.tx_trie_root, None);
@@ -213,6 +224,7 @@ mod tests {
                 ..Default::default()
             },
         ] {
+            let expected_id = block_id(&raw.encode_to_vec(), raw.number);
             let full = proto::Block {
                 transactions: Vec::new(),
                 block_header: Some(proto::BlockHeader {
@@ -224,36 +236,68 @@ mod tests {
             let light = BlockSummaryProto::decode(full.encode_to_vec().as_slice()).unwrap();
 
             assert!(matches!(
-                light.into_block_info(Some(B256::ZERO)),
-                Err(ResponseError::Malformed(_))
+                light.into_block_info(Some(expected_id)),
+                Err(ResponseError::Malformed(message)) if message.contains("must be 32 bytes")
+                    || message.contains("bad witness_address")
             ));
         }
     }
 
     #[test]
-    fn plain_block_uses_requested_hash() {
-        let full = proto::Block {
-            transactions: vec![proto::Transaction::default()],
-            block_header: Some(header(9, 5678)),
+    fn lookup_checks_the_block_id_in_an_extended_response() {
+        let header = header(9, 5678);
+        let expected_id = block_id(&header.raw_data.as_ref().unwrap().encode_to_vec(), 9);
+        let mut response = proto::BlockExtention {
+            block_header: Some(header),
+            blockid: expected_id.as_slice().to_vec(),
+            ..Default::default()
         };
-        let expected_hash = B256::from([8; 32]);
+        let light = BlockSummaryProto::decode(response.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(
+            light
+                .into_block_lookup(Some(expected_id))
+                .unwrap()
+                .unwrap()
+                .hash,
+            expected_id
+        );
 
-        let light = BlockSummaryProto::decode(full.encode_to_vec().as_slice()).unwrap();
-        let info = light.into_block_info(Some(expected_hash)).unwrap();
+        response.blockid = vec![8; 32];
+        let light = BlockSummaryProto::decode(response.encode_to_vec().as_slice()).unwrap();
+        assert!(matches!(
+            light.into_block_lookup(Some(expected_id)),
+            Err(ResponseError::Malformed(message)) if message.contains("different block id")
+        ));
+    }
+
+    #[test]
+    fn plain_block_is_verified_against_the_requested_id() {
+        let header = header(9, 5678);
+        let expected_id = block_id(&header.raw_data.as_ref().unwrap().encode_to_vec(), 9);
+        let response = proto::Block {
+            transactions: vec![proto::Transaction::default()],
+            block_header: Some(header),
+        };
+
+        let light = BlockSummaryProto::decode(response.encode_to_vec().as_slice()).unwrap();
+        assert!(matches!(
+            light.clone().into_block_lookup(Some(B256::from([8; 32]))),
+            Err(ResponseError::Malformed(message)) if message.contains("different block id")
+        ));
+        let info = light.into_block_lookup(Some(expected_id)).unwrap().unwrap();
 
         assert_eq!(info.number, 9);
         assert_eq!(info.timestamp, 5678);
-        assert_eq!(info.hash, expected_hash);
+        assert_eq!(info.hash, expected_id);
     }
+
     #[test]
     fn replay_now_block() {
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/now_block.bin");
-        let Ok(bytes) = std::fs::read(path) else {
-            return;
-        };
+        let bytes = include_bytes!("fixtures/now_block.bin");
         let light = BlockSummaryProto::decode(bytes.as_slice()).unwrap();
-        let info = light.into_block_info(None).unwrap();
+        let info = light.clone().into_block_info(None).unwrap();
+        let verified = light.into_block_lookup(Some(info.hash)).unwrap().unwrap();
+        assert_eq!(verified, info);
         assert!(
             info.number > 0,
             "captured block should have a positive height"

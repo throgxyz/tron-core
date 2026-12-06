@@ -7,7 +7,7 @@
 mod abi;
 
 use prost::Message as _;
-use tron_primitives::{Address, B256, Bytes, Log, Trx, TxId};
+use tron_primitives::{Address, B256, Bytes, Log, SUN_PER_TRX, Trx, TxId};
 
 use crate::{
     error::ResponseError,
@@ -23,7 +23,7 @@ use crate::{
         NodeAddress, NodeInfo, OperationSet, ParticipateAssetIssueContract, Permission,
         PermissionKey, ProposalApproveContract, ProposalCreateContract, ProposalDeleteContract,
         ProposalInfo, ProposalState, RawTransaction, ResourceReceipt, SetAccountIdContract,
-        SignWeight, SignedTransaction, SmartContractInfo, TransactionInfo, TransferAssetContract,
+        SignWeight, SmartContractInfo, Transaction, TransactionInfo, TransferAssetContract,
         TransferContract, TriggerSmartContract, TxStatus, UnfreezeAssetContract, UnfreezeV2,
         UpdateAccountContract, UpdateAssetContract, UpdateBrokerageContract,
         UpdateEnergyLimitContract, UpdateSettingContract, UpdateWitnessContract, Vote,
@@ -95,14 +95,19 @@ fn b256(bytes: Vec<u8>) -> B256 {
 
 /// Convert a proto `Account` into `AccountInfo`.
 ///
-/// A nonempty response address must match `queried`. An empty address
-/// represents an unactivated account and uses the queried address.
+/// An empty response represents an unactivated account. A response containing
+/// account data must include the requested address.
 pub fn account_from_proto(
     a: proto::Account,
     queried: Address,
 ) -> Result<AccountInfo, ResponseError> {
-    let is_activated = !a.address.is_empty();
-    if is_activated && a.address != queried.as_bytes() {
+    if a.address.is_empty() {
+        if a == proto::Account::default() {
+            return Ok(AccountInfo::unactivated(queried));
+        }
+        return Err(ResponseError::Malformed("missing account address".into()));
+    }
+    if a.address != queried.as_bytes() {
         return Err(ResponseError::Malformed(
             "node returned a different account address".into(),
         ));
@@ -167,7 +172,9 @@ pub fn account_from_proto(
             .collect(),
     };
 
-    let mut account = AccountInfo::new(queried, Trx::from_sun_unchecked(a.balance), is_activated);
+    let balance = Trx::from_sun(a.balance)
+        .map_err(|error| ResponseError::Malformed(format!("bad account balance: {error}")))?;
+    let mut account = AccountInfo::new(queried, balance);
     account.name = String::from_utf8_lossy(&a.account_name).into_owned();
     account.frozen_v2 = frozen_v2;
     account.unfrozen_v2 = unfrozen_v2;
@@ -201,20 +208,27 @@ fn permission_from_proto(p: proto::Permission) -> Result<Permission, ResponseErr
     })
 }
 
-pub fn account_resource_from_proto(r: proto::AccountResourceMessage) -> AccountResource {
-    AccountResource {
+pub fn account_resource_from_proto(
+    r: proto::AccountResourceMessage,
+) -> Result<AccountResource, ResponseError> {
+    // TRON Power fields count votes (one per TRX). The domain type uses sun.
+    let power_to_sun = |votes: i64, field: &str| {
+        votes
+            .checked_mul(SUN_PER_TRX)
+            .map(Trx::from_sun_unchecked)
+            .ok_or_else(|| ResponseError::Malformed(format!("{field} exceeds the supported range")))
+    };
+    Ok(AccountResource {
         free_bandwidth_used: r.free_net_used,
         free_bandwidth_limit: r.free_net_limit,
         bandwidth_used: r.net_used,
         bandwidth_limit: r.net_limit,
         energy_used: r.energy_used,
         energy_limit: r.energy_limit,
-        // tronPowerUsed / tronPowerLimit are in TRX units (1 vote = 1 TRX),
-        // not sun — multiply by 1_000_000 to convert to the sun-based Trx type.
-        tron_power_used: Trx::from_sun_unchecked(r.tron_power_used * 1_000_000),
-        tron_power_limit: Trx::from_sun_unchecked(r.tron_power_limit * 1_000_000),
+        tron_power_used: power_to_sun(r.tron_power_used, "tron_power_used")?,
+        tron_power_limit: power_to_sun(r.tron_power_limit, "tron_power_limit")?,
         ..Default::default()
-    }
+    })
 }
 
 /// A transaction the caller asked for by id, absent if the chain has no such
@@ -223,15 +237,25 @@ pub fn account_resource_from_proto(r: proto::AccountResourceMessage) -> AccountR
 /// TRON answers an unknown id with an entirely empty message rather than an error.
 /// Only that counts as absent: a message carrying signatures or results but no
 /// `raw_data` is a broken answer, not a missing transaction.
-pub fn signed_tx_lookup(
+pub fn transaction_lookup(
     tx: proto::Transaction,
     claimed_tx_id: &[u8],
-) -> Result<Option<SignedTransaction>, ResponseError> {
+) -> Result<Option<Transaction>, ResponseError> {
     if tx == proto::Transaction::default() {
         return Ok(None);
     }
 
-    SignedTransaction::from_node_encoded(tx.encode_to_vec(), claimed_tx_id).map(Some)
+    Transaction::from_node_encoded(tx.encode_to_vec(), claimed_tx_id).map(Some)
+}
+
+/// Assemble a transaction lookup from the raw payload and fields carried by an HTTP response.
+pub fn transaction_lookup_from_raw_data(
+    raw_data: &[u8],
+    signatures: Vec<prost::bytes::Bytes>,
+    results: Vec<proto::transaction::Result>,
+    expected_tx_id: TxId,
+) -> Result<Transaction, ResponseError> {
+    Transaction::from_raw_data(raw_data, signatures, results, expected_tx_id)
 }
 
 /// Decode a receipt from a lookup by ID, rejecting a receipt for another transaction.
@@ -251,14 +275,20 @@ pub fn transaction_info_lookup(
     Ok(receipt)
 }
 
-/// Returns `Ok(None)` when the node has not yet indexed the transaction
-/// (empty `id` field).  Callers that need to wait for confirmation should
+/// Returns `Ok(None)` for an empty response, which the node uses for an
+/// unindexed transaction. Callers that need to wait for confirmation should
 /// poll until they receive `Ok(Some(_))`.
 pub fn transaction_info_from_proto(
     info: proto::TransactionInfo,
 ) -> Result<Option<TransactionInfo>, ResponseError> {
     if info.id.is_empty() {
-        return Ok(None);
+        return if info == proto::TransactionInfo::default() {
+            Ok(None)
+        } else {
+            Err(ResponseError::Malformed(
+                "transaction receipt has no id".into(),
+            ))
+        };
     }
 
     let tx_id = {
@@ -271,18 +301,23 @@ pub fn transaction_info_from_proto(
 
     let receipt = info.receipt.unwrap_or_default();
     let contract_result = ContractResult::from_code(receipt.result);
-    let status = if info.result == 0 {
-        TxStatus::Success
-    } else {
-        TxStatus::Failed
+    let status = match proto::transaction_info::Code::try_from(info.result) {
+        Ok(proto::transaction_info::Code::Sucess) => TxStatus::Success,
+        Ok(proto::transaction_info::Code::Failed) => TxStatus::Failed,
+        Err(_) => {
+            return Err(ResponseError::Malformed(format!(
+                "unknown transaction result: {}",
+                info.result
+            )));
+        }
     };
 
     let logs = info
         .log
         .into_iter()
         .map(|l| {
-            // Preserve the node's response verbatim, even if it exceeds the
-            // four-topic EVM limit; callers can check `Log::is_valid`.
+            // Keep all topic positions, even beyond the four-topic EVM
+            // limit. `b256` substitutes zero for malformed topic bytes.
             Ok(Log::new_unchecked(
                 log_addr(l.address)?,
                 l.topics.into_iter().map(b256).collect(),
@@ -303,12 +338,13 @@ pub fn transaction_info_from_proto(
         .map(internal_transaction_from_proto)
         .collect::<Result<Vec<_>, ResponseError>>()?;
 
-    let mut converted = TransactionInfo::new(
+    let mut converted = TransactionInfo::new_with_fee(
         tx_id,
         info.block_number,
         info.block_time_stamp,
         status,
         contract_result,
+        Trx::from_sun_unchecked(info.fee),
         ResourceReceipt {
             energy_usage: receipt.energy_usage,
             energy_fee: Trx::from_sun_unchecked(receipt.energy_fee),
@@ -319,7 +355,7 @@ pub fn transaction_info_from_proto(
             energy_penalty_total: receipt.energy_penalty_total,
         },
     );
-    converted.fee = Trx::from_sun_unchecked(info.fee);
+    converted.return_data = info.contract_result.into_iter().map(Bytes::from).collect();
     converted.contract_address = opt_addr(info.contract_address);
     converted.logs = logs;
     converted.internal_transactions = internal_transactions;
@@ -359,7 +395,7 @@ pub fn trigger_smart_contract_to_proto(p: TriggerSmartContract) -> proto::Trigge
         contract_address: addr_bytes(p.contract_address),
         call_value: p.call_value.as_sun(),
         data: p.data.into(),
-        call_token_value: p.call_token_value.as_sun(),
+        call_token_value: p.call_token_value.as_raw(),
         token_id: p.token_id,
     }
 }
@@ -572,7 +608,7 @@ pub fn participate_asset_issue_to_proto(
         to_address: addr_bytes(p.to_address),
         // After ALLOW_SAME_TOKEN_NAME the asset_name field holds the numeric ID as bytes.
         asset_name: str_bytes(p.token_id),
-        amount: p.amount,
+        amount: p.amount.as_sun(),
     }
 }
 
@@ -921,14 +957,9 @@ pub fn node_addresses_from_proto(list: proto::NodeList) -> Vec<NodeAddress> {
         .collect()
 }
 
-/// `DynamicProperties` carries only the last solidified block number, so the
-/// head fields it has nothing to say about are left empty rather than guessed at.
+/// Decode the last solidified block reported by `DynamicProperties`.
 pub fn chain_properties_from_proto(props: proto::DynamicProperties) -> ChainProperties {
-    ChainProperties {
-        head_block_id: String::new(),
-        head_block_num: props.last_solidity_block_num,
-        head_block_time_stamp: 0,
-    }
+    ChainProperties::new(props.last_solidity_block_num)
 }
 
 /// `AccountNetMessage` covers bandwidth only; the energy fields belong to
@@ -1009,8 +1040,8 @@ mod tests {
 
         let matched = account_from_proto(account(queried), queried).unwrap();
         assert_eq!(matched.address, queried);
-        assert!(matched.is_activated);
-        assert_eq!(matched.balance.as_sun(), 7);
+        assert!(matched.is_activated());
+        assert_eq!(matched.balance().as_sun(), 7);
     }
 
     #[test]
@@ -1049,8 +1080,9 @@ mod tests {
         };
 
         let decoded = transaction_info_from_proto(info).unwrap().unwrap();
-        assert_eq!(decoded.status, TxStatus::Failed);
-        assert_eq!(decoded.contract_result, ContractResult::Revert);
+        assert_eq!(decoded.status(), TxStatus::Failed);
+        assert_eq!(decoded.vm_status(), ContractResult::Revert);
+        assert_eq!(decoded.reported_status(), TxStatus::Success);
         assert!(!decoded.is_success());
     }
 
@@ -1086,12 +1118,12 @@ mod tests {
         assert_eq!(decoded.tx_id, TxId::from([1; 32]));
         assert_eq!(decoded.block_number, 123);
         assert_eq!(decoded.block_timestamp, 456);
-        assert_eq!(decoded.status, TxStatus::Failed);
-        assert_eq!(decoded.energy_usage_total, 20);
-        assert_eq!(decoded.energy_fee, Trx::from_sun_unchecked(10));
-        assert_eq!(decoded.net_usage, 30);
-        assert_eq!(decoded.net_fee, Trx::from_sun_unchecked(40));
-        assert_eq!(decoded.contract_result, ContractResult::Revert);
+        assert_eq!(decoded.status(), TxStatus::Failed);
+        assert_eq!(decoded.energy_usage_total(), 20);
+        assert_eq!(decoded.energy_fee(), Trx::from_sun_unchecked(10));
+        assert_eq!(decoded.net_usage(), 30);
+        assert_eq!(decoded.net_fee(), Trx::from_sun_unchecked(40));
+        assert_eq!(decoded.vm_status(), ContractResult::Revert);
         assert_eq!(decoded.contract_address, Some(contract_address));
         assert_eq!(decoded.logs.len(), 1);
         assert_eq!(decoded.logs[0].address, log_address);
@@ -1105,6 +1137,7 @@ mod tests {
         let info = proto::TransactionInfo {
             id: vec![1; 32],
             fee: 1_500,
+            contract_result: vec![vec![0x08, 0xc3], Vec::new()],
             receipt: Some(proto::ResourceReceipt {
                 energy_usage: 20,
                 origin_energy_usage: 70,
@@ -1120,11 +1153,16 @@ mod tests {
 
         assert_eq!(decoded.fee, Trx::from_sun_unchecked(1_500));
         assert_eq!(
-            decoded.energy_usage_total, 100,
+            decoded.return_data,
+            [Bytes::from_static(&[0x08, 0xc3]), Bytes::new()]
+        );
+        assert_eq!(
+            decoded.energy_usage_total(),
+            100,
             "the flat field stays the total"
         );
         assert_eq!(
-            decoded.energy_usage_total,
+            decoded.energy_usage_total(),
             decoded.receipt.energy_usage_total
         );
         assert_eq!(decoded.receipt.energy_usage, 20);
@@ -1132,6 +1170,10 @@ mod tests {
         assert_eq!(decoded.receipt.energy_fee, Trx::from_sun_unchecked(10));
         assert_eq!(decoded.receipt.energy_usage_total, 100);
         assert_eq!(decoded.receipt.energy_penalty_total, 5);
+
+        let mut decoded = decoded;
+        decoded.receipt.net_usage = 125;
+        assert_eq!(decoded.net_usage(), 125);
     }
 
     #[test]
@@ -1198,6 +1240,55 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_properties_report_the_solidified_height() {
+        let properties = chain_properties_from_proto(proto::DynamicProperties {
+            last_solidity_block_num: 71,
+        });
+        assert_eq!(properties.last_solidified_block_number, 71);
+    }
+
+    #[test]
+    fn trigger_keeps_native_sun_and_trc10_units_separate() {
+        let units = tron_primitives::Trc10Amount::from_raw(9).unwrap();
+        let request = trigger_smart_contract_to_proto(TriggerSmartContract {
+            owner_address: Address::ZERO,
+            contract_address: Address::ZERO,
+            call_value: Trx::from_sun(1_000_000).unwrap(),
+            call_token_value: units,
+            data: Bytes::new(),
+            token_id: 1_000_031,
+        });
+        assert_eq!(request.call_value, 1_000_000);
+        assert_eq!(request.call_token_value, 9);
+        assert_eq!(request.token_id, 1_000_031);
+    }
+
+    #[test]
+    fn account_payload_without_identity_is_malformed() {
+        let result = account_from_proto(
+            proto::Account {
+                balance: 42,
+                ..Default::default()
+            },
+            Address::from_evm_bytes([7; 20]),
+        );
+        assert!(matches!(result, Err(ResponseError::Malformed(_))));
+    }
+
+    #[test]
+    fn transaction_info_rejects_an_unknown_top_level_status() {
+        let info = proto::TransactionInfo {
+            id: vec![7; 32],
+            result: 42,
+            ..Default::default()
+        };
+        assert!(matches!(
+            transaction_info_from_proto(info),
+            Err(ResponseError::Malformed(_))
+        ));
+    }
+
+    #[test]
     fn default_receipt_result_preserves_system_contract_success() {
         let info = proto::TransactionInfo {
             id: vec![7; 32],
@@ -1207,8 +1298,8 @@ mod tests {
         };
 
         let decoded = transaction_info_from_proto(info).unwrap().unwrap();
-        assert_eq!(decoded.status, TxStatus::Success);
-        assert_eq!(decoded.contract_result, ContractResult::Default);
+        assert_eq!(decoded.status(), TxStatus::Success);
+        assert_eq!(decoded.vm_status(), ContractResult::Default);
         assert!(decoded.is_success());
     }
     fn tron_addr(fill: u8) -> Address {
@@ -1220,7 +1311,7 @@ mod tests {
     #[test]
     fn an_empty_transaction_message_means_the_node_has_no_such_transaction() {
         assert!(
-            signed_tx_lookup(proto::Transaction::default(), &[])
+            transaction_lookup(proto::Transaction::default(), &[])
                 .unwrap()
                 .is_none()
         );
@@ -1234,7 +1325,7 @@ mod tests {
         };
 
         assert!(matches!(
-            signed_tx_lookup(tx, &[]),
+            transaction_lookup(tx, &[]),
             Err(ResponseError::Malformed(_))
         ));
     }
@@ -1253,12 +1344,12 @@ mod tests {
             .tx_id();
 
         assert!(
-            signed_tx_lookup(tx.clone(), actual.as_slice())
+            transaction_lookup(tx.clone(), actual.as_slice())
                 .unwrap()
                 .is_some()
         );
         assert!(matches!(
-            signed_tx_lookup(tx, &[7; 32]),
+            transaction_lookup(tx, &[7; 32]),
             Err(ResponseError::Malformed(message)) if message.contains("txid")
         ));
     }
@@ -1323,7 +1414,7 @@ mod tests {
         let queried = tron_addr(0x33);
         let decoded = account_from_proto(proto::Account::default(), queried).unwrap();
         assert_eq!(decoded.address, queried);
-        assert!(!decoded.is_activated);
+        assert!(!decoded.is_activated());
     }
 
     #[test]
@@ -1364,9 +1455,9 @@ mod tests {
         };
 
         let decoded = account_from_proto(account, addr).unwrap();
-        assert!(decoded.is_activated);
+        assert!(decoded.is_activated());
         assert_eq!(decoded.address, addr);
-        assert_eq!(decoded.balance, Trx::from_sun_unchecked(5_000));
+        assert_eq!(decoded.balance(), Trx::from_sun_unchecked(5_000));
         assert_eq!(decoded.name, "alice");
         assert_eq!(decoded.trc10_balances.get("1000001"), Some(&42));
         assert_eq!(decoded.frozen_v2.len(), 1);
@@ -1395,11 +1486,29 @@ mod tests {
             tron_power_limit: 10,
             ..Default::default()
         };
-        let r = account_resource_from_proto(msg);
+        let r = account_resource_from_proto(msg).unwrap();
         assert_eq!(r.free_bandwidth_used, 1);
         assert_eq!(r.energy_limit, 6);
         assert_eq!(r.tron_power_used.as_sun(), 5_000_000);
         assert_eq!(r.tron_power_limit.as_sun(), 10_000_000);
+    }
+
+    #[test]
+    fn account_resource_rejects_tron_power_that_cannot_be_expressed_in_sun() {
+        for (used, limit, field) in [
+            (i64::MAX, 0, "tron_power_used"),
+            (0, i64::MIN, "tron_power_limit"),
+        ] {
+            let resource = proto::AccountResourceMessage {
+                tron_power_used: used,
+                tron_power_limit: limit,
+                ..Default::default()
+            };
+            assert!(matches!(
+                account_resource_from_proto(resource),
+                Err(ResponseError::Malformed(message)) if message.contains(field)
+            ));
+        }
     }
 
     #[test]
@@ -1409,6 +1518,18 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn transaction_info_rejects_a_nonempty_receipt_without_an_id() {
+        let receipt = proto::TransactionInfo {
+            block_number: 42,
+            ..Default::default()
+        };
+        assert!(matches!(
+            transaction_info_from_proto(receipt),
+            Err(ResponseError::Malformed(message)) if message.contains("no id")
+        ));
     }
 
     #[test]
@@ -1433,8 +1554,8 @@ mod tests {
                 ..Default::default()
             };
             let decoded = transaction_info_from_proto(info).unwrap().unwrap();
-            assert_eq!(decoded.contract_result, expected_result, "code {code}");
-            assert_eq!(decoded.status, expected_status, "code {code}");
+            assert_eq!(decoded.vm_status(), expected_result, "code {code}");
+            assert_eq!(decoded.status(), expected_status, "code {code}");
         }
     }
 
@@ -1839,6 +1960,7 @@ mod tests {
             raw_data: Some(proto::transaction::Raw {
                 expiration: 10,
                 timestamp: 20,
+                contract: vec![proto::transaction::Contract::default()],
                 ..Default::default()
             }),
             ..Default::default()
@@ -1899,7 +2021,7 @@ mod tests {
         let queried = Address::from_base58(USDT_MAINNET).unwrap();
         let account = proto::Account::decode(&bytes[..]).unwrap();
         let decoded = account_from_proto(account, queried).unwrap();
-        assert!(decoded.is_activated);
+        assert!(decoded.is_activated());
         assert_eq!(decoded.address, queried);
     }
 
@@ -1912,7 +2034,7 @@ mod tests {
         let queried = fresh_unused_address();
         let account = proto::Account::decode(&bytes[..]).unwrap();
         let decoded = account_from_proto(account, queried).unwrap();
-        assert!(!decoded.is_activated);
+        assert!(!decoded.is_activated());
         assert_eq!(decoded.address, queried);
     }
 

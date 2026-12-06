@@ -19,23 +19,14 @@ pub fn block(number: i64, timestamp: i64) -> BlockInfo {
 
 /// A receipt for a transaction that reached `status`, costing nothing.
 pub fn transaction_info(status: TxStatus) -> TransactionInfo {
-    TransactionInfo {
-        tx_id: TxId::ZERO,
-        block_number: 1,
-        block_timestamp: 1,
+    TransactionInfo::new(
+        TxId::ZERO,
+        1,
+        1,
         status,
-        fee: Trx::ZERO,
-        energy_usage_total: 0,
-        energy_fee: Trx::ZERO,
-        net_usage: 0,
-        net_fee: Trx::ZERO,
-        receipt: ResourceReceipt::default(),
-        contract_result: ContractResult::Default,
-        contract_address: None,
-        logs: vec![],
-        internal_transactions: vec![],
-        revert_reason: None,
-    }
+        ContractResult::Default,
+        ResourceReceipt::default(),
+    )
 }
 
 /// An active witness holding `vote_count` votes.

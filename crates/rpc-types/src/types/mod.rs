@@ -39,11 +39,13 @@ pub use network::{
     AccountNet, ChainProperties, NodeAddress, NodeInfo, ProposalInfo, ProposalState, SignWeight,
 };
 pub use receipt::{
-    CallValue, ContractResult, InternalTransaction, ResourceReceipt, TransactionInfo, TxStatus,
+    CallValue, ContractResult, InternalTransaction, ReceiptConfirmation, ResourceReceipt,
+    TransactionInfo, TxStatus,
 };
 pub use transaction::{
-    MAX_RESULT_SIZE_IN_TX, RawTransaction, SignedTransaction, TransactionContractDetails,
-    TransactionDetails, TransactionRequest, estimate_bandwidth_from_raw_data_hex,
+    MAX_RESULT_SIZE_IN_TX, RawTransaction, SignedTransaction, Transaction,
+    TransactionContractDetails, TransactionDetails, TransactionRequest,
+    estimate_bandwidth_from_raw_data_hex,
 };
 pub use trc10::AssetInfo;
 pub use tron_abi::{TronAbi, TronAbiEntry, TronAbiEntryType, TronAbiParam, TronAbiStateMutability};
