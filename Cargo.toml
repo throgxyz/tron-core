@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "2"
 
 [workspace.package]
-version      = "0.5.2"
+version      = "0.6.0"
 edition      = "2024"
 rust-version = "1.91.1"
 license      = "MIT OR Apache-2.0"
@@ -12,12 +12,12 @@ readme       = "README.md"
 
 [workspace.dependencies]
 # internal (tron-core)
-tron-primitives = { path = "crates/primitives", version = "0.5.2", default-features = false }
-tron-abi        = { path = "crates/abi", version = "0.5.2", default-features = false }
-tron-signer     = { path = "crates/signer", version = "0.5.2", default-features = false }
-tron-rpc-types  = { path = "crates/rpc-types", version = "0.5.2", default-features = false }
-tron-contract   = { path = "crates/contract", version = "0.5.2", default-features = false }
-tron-sol-macro  = { path = "crates/sol-macro", version = "0.5.2" }
+tron-primitives = { path = "crates/primitives", version = "0.6.0", default-features = false }
+tron-abi        = { path = "crates/abi", version = "0.6.0", default-features = false }
+tron-signer     = { path = "crates/signer", version = "0.6.0", default-features = false }
+tron-rpc-types  = { path = "crates/rpc-types", version = "0.6.0", default-features = false }
+tron-contract   = { path = "crates/contract", version = "0.6.0", default-features = false }
+tron-sol-macro  = { path = "crates/sol-macro", version = "0.6.0" }
 
 # alloy (reused directly)
 alloy-primitives = { version = "1", default-features = false, features = ["std", "serde"] }

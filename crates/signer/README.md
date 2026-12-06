@@ -1,6 +1,10 @@
 # tron-signer
 
-Signing traits and local key signer for the [tronz](https://github.com/throgxyz/tronz) TRON SDK.
+Signing traits, local secp256k1 signing, and multi-key wallets for TRON.
+
+```sh
+cargo add tron-signer
+```
 
 ## Overview
 
@@ -24,20 +28,19 @@ implement the same trait without changing the provider or contract layers.
 
 ## Usage
 
-```rust,ignore
-use tron_signer::{LocalSigner, TronNetworkWallet, TronSigner};
+Sign an arbitrary message using a local key. Set `TRON_PRIVATE_KEY` before
+running the example.
 
-let signer = LocalSigner::from_hex("0xdeadbeef...")?;
-println!("address: {}", signer.address());
+```rust,no_run
+use tron_signer::{LocalSigner, TronSignerSync};
 
-let signature = signer.sign_hash(&tx_hash).await?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let signer = LocalSigner::from_hex(&std::env::var("TRON_PRIVATE_KEY")?)?;
+    let signature = signer.sign_message_sync(b"hello TRON")?;
 
-// Providers accept a signer directly, or a wallet holding several credentials.
-let mut wallet = tron_signer::TronWallet::new(signer);
-wallet.register_signer(other_signer);
-
-// Multisig: one transaction hash, several of the wallet's keys.
-let signatures = wallet.sign_hash_with_many(&[key_a, key_b], &tx_hash).await?;
+    println!("signature bytes: {:02x?}", signature.to_bytes());
+    Ok(())
+}
 ```
 
 ## Optional features
@@ -48,8 +51,8 @@ let signatures = wallet.sign_hash_with_many(&[key_a, key_b], &tx_hash).await?;
 | `keystore` | Web3 Secret Storage V3 encryption and decryption through `LocalSigner` |
 | `tip712` | TIP-712 typed-data signing through `sign_typed_data` and `sign_dynamic_typed_data` |
 
-AWS KMS signing is provided separately by
-[`tronz-signer-aws`](https://crates.io/crates/tronz-signer-aws).
+For AWS KMS signing, enable the `signer-aws` feature in
+[`tronz`](https://github.com/throgxyz/tronz) and import `tronz::AwsSigner`.
 
 ## License
 

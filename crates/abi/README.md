@@ -1,7 +1,10 @@
 # tron-abi
 
-Native TRON smart-contract ABI metadata types for the
-[tronz](https://github.com/throgxyz/tronz) SDK.
+Native ABI metadata for TRON smart contracts.
+
+```sh
+cargo add tron-abi
+```
 
 `TronAbi` mirrors the entry model returned by TRON nodes without exposing
 generated protobuf types. It preserves entry order and unknown enum values.

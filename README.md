@@ -1,27 +1,56 @@
 # tron-core
 
-Shared TRON Rust foundation crates for the [throgxyz](https://github.com/throgxyz) ecosystem.
+Shared Rust libraries for TRON addresses, amounts, signing, transaction models, and smart contract bindings. The crates operate on local data. Network clients live in [tronz](https://github.com/throgxyz/tronz) for gRPC and in `tronvia` for node HTTP and TronGrid indexer queries.
 
-This workspace is the **tron-core** repository from the Final Architecture Decision: six public library crates with **no** concrete network clients (`tonic`, `reqwest`, AWS SDK, or node providers).
+## Installation
 
-| Crate | Responsibility |
-|---|---|
-| [`tron-primitives`](crates/primitives) | Address, TxId, Trx, signatures, leaf types |
-| [`tron-rpc-types`](crates/rpc-types) | Domain models, protocol models, Protobuf messages |
-| [`tron-abi`](crates/abi) | TVM ABI metadata and Alloy JSON ABI conversion |
-| [`tron-sol-macro`](crates/sol-macro) | `tron_sol!` contract binding macro |
-| [`tron-signer`](crates/signer) | Signer traits, local / mnemonic / keystore signing |
-| [`tron-contract`](crates/contract) | Transport-independent contract abstractions, TRC20, TRC721 |
+Add the crate for the API you need. `tron-core` is the workspace name. Applications that use `tronz` can import shared types through `tronz` and let Cargo resolve the underlying packages.
 
-Consumers:
+```sh
+cargo add tron-primitives@0.6.0
+```
 
-- **[tronz](https://github.com/throgxyz/tronz)** — native gRPC SDK (`tron-provider`, facade, AWS signer)
-- **tronvia** — TRON HTTP and TronGrid SDK
+| Crate | Use it for |
+| --- | --- |
+| [`tron-primitives`](crates/primitives/README.md) | Addresses, transaction IDs, TRX and TRC-10 amounts, signatures, and event logs |
+| [`tron-rpc-types`](crates/rpc-types/README.md) | Accounts, blocks, transactions, and receipts. Protobuf messages and conversions for transport adapters |
+| [`tron-abi`](crates/abi/README.md) | Native TRON ABI metadata. Enable `alloy` for `JsonAbi` conversion or `serde` for serialization |
+| [`tron-signer`](crates/signer/README.md) | Local transaction and message signing. Enable `mnemonic`, `keystore`, or `tip712` as needed |
+| [`tron-contract`](crates/contract/README.md) | ABI encoding and TRC-20 and TRC-721 bindings. Enable `provider` for calls, deployment, and event queries through an SDK provider |
+| [`tron-sol-macro`](crates/sol-macro/README.md) | The procedural macro behind `tron_contract::tron_sol!`. Import it through `tron-contract` for direct use |
 
-## Usage
+## Parse an address and amount
 
-[Workspace structure and usage](docs/usage.md)
+```rust
+use tron_primitives::{Address, parse_trx};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let address: Address = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb".parse()?;
+    let amount = parse_trx("1.25")?;
+
+    assert_eq!(address, Address::ZERO);
+    assert_eq!(amount.as_sun(), 1_250_000);
+    Ok(())
+}
+```
+
+For examples of transaction signing, receipt handling, and contract bindings, see the [usage guide](docs/usage.md).
+
+## Development
+
+The minimum supported Rust version is **1.91.1**. The protobuf bindings are checked in, so building the workspace does not require `protoc`.
+
+```sh
+cargo test --workspace --locked --all-features
+cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+```
+
+## Publishing
+
+The six packages share a workspace version. Publish `tron-primitives`, `tron-abi`, and `tron-sol-macro` first. Once those versions are in the registry, publish `tron-rpc-types` and `tron-signer`, then `tron-contract`.
+
+Run `cargo publish --dry-run -p <package>` to verify an individual package once its dependencies are available on crates.io.
 
 ## License
 
-MIT OR Apache-2.0
+Licensed under either [Apache License, Version 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.

@@ -8,7 +8,12 @@ free-standing `struct`/`enum`/`type` definitions, …) and *additionally*
 generates a provider-bound `Instance` for every `contract`/`interface` carrying
 `#[sol(rpc)]`, wired to `tron_contract::ContractReadProvider`.
 
-Use it as `tron_contract::tron_sol!`.
+Use the macro through `tron_contract::tron_sol!`. Enable `provider` for
+examples using `#[sol(rpc)]`.
+
+```sh
+cargo add tron-contract --features provider
+```
 
 ## Inline Solidity
 

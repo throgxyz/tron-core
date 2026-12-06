@@ -1,16 +1,18 @@
 # tron-primitives
 
-Leaf primitive types for the [tronz](https://github.com/throgxyz/tronz) TRON SDK.
+Shared value types for TRON addresses, amounts, signatures, and event logs.
 
-This crate performs **no** network I/O and contains **no** protobuf code.
-It only defines the small, widely-shared value types that every other crate in
-the workspace depends on.
+```sh
+cargo add tron-primitives
+```
 
 ## Types
 
 | Type | Description |
 |------|-------------|
 | [`Address`] | 21-byte TRON address (`0x41` prefix + 20-byte body); parses base58check (`T…`) and hex |
+| [`TxId`] | 32-byte TRON transaction ID |
+| [`Trc10Amount`] | Integer amount in a TRC-10 token’s smallest unit |
 | [`Trx`] | Amount denominated in sun (`1 TRX = 1_000_000 sun`); wraps `i64` to match protobuf |
 | [`ResourceCode`] | `Bandwidth`, `Energy`, or `TronPower` — the stakeable network resources |
 | [`RecoverableSignature`] | 65-byte `r ‖ s ‖ v` secp256k1 signature with embedded recovery id |

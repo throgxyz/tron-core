@@ -1,11 +1,19 @@
 # tron-contract
 
-ABI bindings, typed contract instances, deployment, and event filtering for the
-[tronz](https://github.com/throgxyz/tronz) TRON SDK.
+ABI bindings, typed contract instances, deployment, and event filtering for TRON.
 
 TRON smart contracts are EVM-compatible, so this crate reuses `alloy`'s ABI
 codec and provides `tron_sol!` for generating provider-bound TRON contract
 bindings from Solidity syntax or a JSON ABI.
+
+## Installation
+
+Enable `provider` for the call, deployment, and event examples below. An SDK
+provider such as `tronz::ProviderBuilder` supplies the network connection.
+
+```sh
+cargo add tron-contract --features provider
+```
 
 ## Features
 

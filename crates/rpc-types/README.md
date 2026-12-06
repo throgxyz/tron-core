@@ -4,6 +4,10 @@ Shared TRON account, block, transaction, and receipt models. Application code
 uses the domain types through this crate or its provider's re-exports.
 Transport adapters use the protocol modules to translate node responses.
 
+```sh
+cargo add tron-rpc-types tron-primitives
+```
+
 ```rust
 use tron_rpc_types::TransactionRequest;
 use tron_primitives::parse_trx;
@@ -47,9 +51,9 @@ directly with the TRON protobuf schema.
 The generated `proto` follows the node schema. Keep generated gRPC clients
 and adapter code aligned with the version of `proto` and `codec` they use.
 
-The schema in `proto/` is the single copy in the workspace. Both it and the
-service clients generated from it are committed, by `cargo codegen`, so no
-crate here needs `protoc` to build.
+This crate ships the schema in `proto/` and the generated message bindings.
+The `tronz` repository generates its gRPC service clients from this schema.
+Building `tron-rpc-types` does not require `protoc`.
 
 ## Feature flags
 
