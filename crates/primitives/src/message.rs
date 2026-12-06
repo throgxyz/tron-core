@@ -65,7 +65,7 @@ mod tests {
             "0x5fc8883facaeb9dbebe71ec179c2744f83dc0e4868c6c9a6d63d47b949f33ae4317dc553f28a9c64b06838dc1adf7f24da330394f05e4ea6318d18608293ffe91b",
         ),
         (
-            "你好",
+            "\u{4f60}\u{597d}",
             "0xa1a3ca757f1a6e52018bff5de55903be6073072f3e1fc82bea75f9f9e491bab4516d9a02f448f13127175fd2e91df6a9ea7da6422fc3c8f89353b64beb24c6321b",
         ),
         (
@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn byte_length_prefix_is_utf8_not_char_count() {
-        assert_eq!("你好".len(), 6);
+        assert_eq!("\u{4f60}\u{597d}".len(), 6);
         assert_eq!("0x1234".len(), 6);
     }
 
@@ -101,7 +101,11 @@ mod tests {
         let expected = Address::from_base58(TRONWEB_ADDR).unwrap();
         for (msg, sig_hex) in VECTORS {
             let sig = sig_from_hex(sig_hex);
-            assert_eq!(recover_message_address(msg, &sig).unwrap(), expected, "msg={msg:?}");
+            assert_eq!(
+                recover_message_address(msg, &sig).unwrap(),
+                expected,
+                "msg={msg:?}"
+            );
             assert!(verify_message(msg, &sig, expected), "msg={msg:?}");
         }
     }

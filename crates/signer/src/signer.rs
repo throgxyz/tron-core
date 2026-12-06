@@ -45,7 +45,8 @@ pub trait TronSigner {
     /// # }
     /// ```
     async fn sign_message(&self, message: &[u8]) -> Result<RecoverableSignature, SignerError> {
-        self.sign_hash(&tron_primitives::hash_message(message)).await
+        self.sign_hash(&tron_primitives::hash_message(message))
+            .await
     }
 
     /// Encode and sign structured data per [TIP-712], TronWeb
@@ -158,7 +159,11 @@ mod tests {
             Box::new(LocalSigner::from_hex(KEY).unwrap());
         let boxed_address = boxed.address();
         let signature = boxed.sign_message(b"boxed").await.unwrap();
-        assert!(tron_primitives::verify_message(b"boxed", &signature, boxed_address));
+        assert!(tron_primitives::verify_message(
+            b"boxed",
+            &signature,
+            boxed_address
+        ));
     }
 }
 
@@ -221,7 +226,9 @@ mod tip712_tests {
 
         assert_eq!(signature, signer.sign_hash(&REFERENCE_HASH).await.unwrap());
         assert_eq!(
-            signature.recover_address_from_prehash(REFERENCE_HASH).unwrap(),
+            signature
+                .recover_address_from_prehash(REFERENCE_HASH)
+                .unwrap(),
             signer.address()
         );
     }
@@ -291,7 +298,9 @@ mod tip712_tests {
 
         let signature = boxed.sign_dynamic_typed_data(&dynamic).await.unwrap();
         assert_eq!(
-            signature.recover_address_from_prehash(REFERENCE_HASH).unwrap(),
+            signature
+                .recover_address_from_prehash(REFERENCE_HASH)
+                .unwrap(),
             boxed.address()
         );
     }
@@ -304,7 +313,9 @@ mod tip712_tests {
 
         let signature = boxed.sign_dynamic_typed_data_sync(&dynamic).unwrap();
         assert_eq!(
-            signature.recover_address_from_prehash(REFERENCE_HASH).unwrap(),
+            signature
+                .recover_address_from_prehash(REFERENCE_HASH)
+                .unwrap(),
             LocalSigner::from_hex(KEY).unwrap().address()
         );
     }

@@ -62,7 +62,9 @@ impl BlockSummaryProto {
                 return Ok(None);
             }
 
-            return Err(ResponseError::Malformed("block has an id but no block_header".into()));
+            return Err(ResponseError::Malformed(
+                "block has an id but no block_header".into(),
+            ));
         }
 
         self.into_block_info(fallback_hash).map(Some)
@@ -166,7 +168,10 @@ mod tests {
         assert_eq!(info.hash, B256::from([7; 32]));
         assert_eq!(info.parent_hash, Some(B256::from([2; 32])));
         assert_eq!(info.tx_trie_root, Some(B256::from([1; 32])));
-        assert_eq!(info.witness, Some(Address::from_slice(&witness_address()).unwrap()));
+        assert_eq!(
+            info.witness,
+            Some(Address::from_slice(&witness_address()).unwrap())
+        );
         assert_eq!(info.version, Some(31));
     }
 
@@ -175,7 +180,10 @@ mod tests {
         let full = proto::Block {
             transactions: Vec::new(),
             block_header: Some(proto::BlockHeader {
-                raw_data: Some(proto::block_header::Raw { number: 0, ..Default::default() }),
+                raw_data: Some(proto::block_header::Raw {
+                    number: 0,
+                    ..Default::default()
+                }),
                 witness_signature: Vec::new(),
             }),
         };
@@ -192,9 +200,18 @@ mod tests {
     #[test]
     fn a_header_field_of_the_wrong_size_is_malformed_not_absent() {
         for raw in [
-            proto::block_header::Raw { parent_hash: vec![2; 31], ..Default::default() },
-            proto::block_header::Raw { tx_trie_root: vec![1; 33], ..Default::default() },
-            proto::block_header::Raw { witness_address: vec![0x41; 20], ..Default::default() },
+            proto::block_header::Raw {
+                parent_hash: vec![2; 31],
+                ..Default::default()
+            },
+            proto::block_header::Raw {
+                tx_trie_root: vec![1; 33],
+                ..Default::default()
+            },
+            proto::block_header::Raw {
+                witness_address: vec![0x41; 20],
+                ..Default::default()
+            },
         ] {
             let full = proto::Block {
                 transactions: Vec::new(),
@@ -232,10 +249,15 @@ mod tests {
     fn replay_now_block() {
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fixtures/now_block.bin");
-        let Ok(bytes) = std::fs::read(path) else { return };
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
         let light = BlockSummaryProto::decode(bytes.as_slice()).unwrap();
         let info = light.into_block_info(None).unwrap();
-        assert!(info.number > 0, "captured block should have a positive height");
+        assert!(
+            info.number > 0,
+            "captured block should have a positive height"
+        );
         assert_ne!(info.hash, B256::ZERO);
         assert!(info.timestamp > 0);
     }
@@ -249,8 +271,14 @@ mod tests {
 
     #[test]
     fn a_block_with_an_id_but_no_header_is_broken_not_missing() {
-        let partial = BlockSummaryProto { block_header: None, block_id: vec![7; 32].into() };
+        let partial = BlockSummaryProto {
+            block_header: None,
+            block_id: vec![7; 32].into(),
+        };
 
-        assert!(matches!(partial.into_block_lookup(None), Err(ResponseError::Malformed(_))));
+        assert!(matches!(
+            partial.into_block_lookup(None),
+            Err(ResponseError::Malformed(_))
+        ));
     }
 }

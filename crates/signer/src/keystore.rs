@@ -218,8 +218,9 @@ pub fn decrypt(ks: &KeystoreFile, password: &str) -> Result<[u8; 32], SignerErro
     }
     // ── Parse hex fields ──────────────────────────────────────────────────────
     let iv_bytes = hex::decode(&ks.crypto.cipherparams.iv)?;
-    let iv: [u8; 16] =
-        iv_bytes.try_into().map_err(|_| KeystoreError::InvalidField("iv must be 16 bytes"))?;
+    let iv: [u8; 16] = iv_bytes
+        .try_into()
+        .map_err(|_| KeystoreError::InvalidField("iv must be 16 bytes"))?;
     let mut ciphertext = hex::decode(&ks.crypto.ciphertext)?;
     let stored_mac = hex::decode(&ks.crypto.mac)?;
 
@@ -318,14 +319,19 @@ fn encrypt_inner(
     cipher.apply_keystream(&mut ciphertext);
 
     // ── MAC: keccak256(derivedKey[16..32] || ciphertext) ─────────────────────
-    let mac = Keccak256::new().chain_update(&derived_key[16..]).chain_update(ciphertext).finalize();
+    let mac = Keccak256::new()
+        .chain_update(&derived_key[16..])
+        .chain_update(ciphertext)
+        .finalize();
 
     Ok(KeystoreFile {
         address: address.to_string(),
         crypto: CryptoJson {
             cipher: "aes-128-ctr".into(),
             ciphertext: hex::encode(ciphertext),
-            cipherparams: CipherparamsJson { iv: hex::encode(iv) },
+            cipherparams: CipherparamsJson {
+                iv: hex::encode(iv),
+            },
             kdf: "scrypt".into(),
             kdfparams: KdfparamsType::Scrypt {
                 n: 1u64 << log_n,
@@ -362,7 +368,16 @@ mod tests {
     }
 
     fn encrypt_light(key: &[u8; 32], addr: &str, password: &str) -> KeystoreFile {
-        encrypt_inner(key, addr, password, &mut rand::rng(), TEST_LOG_N, TEST_R, TEST_P).unwrap()
+        encrypt_inner(
+            key,
+            addr,
+            password,
+            &mut rand::rng(),
+            TEST_LOG_N,
+            TEST_R,
+            TEST_P,
+        )
+        .unwrap()
     }
 
     // ── Round-trip ─────────────────────────────────────────────────────────────
@@ -388,7 +403,10 @@ mod tests {
         let key = test_key();
         let ks = encrypt_light(&key, ADDR, "pw");
         assert_eq!(ks.address, ADDR);
-        assert!(ks.address.starts_with('T'), "TRON address must start with T");
+        assert!(
+            ks.address.starts_with('T'),
+            "TRON address must start with T"
+        );
     }
 
     #[test]
@@ -454,7 +472,10 @@ mod tests {
         // Scrypt params under a pbkdf2 label.
         ks.crypto.kdf = "pbkdf2".into();
         let err = decrypt(&ks, "pw").unwrap_err();
-        assert!(err.to_string().contains("kdfparams do not match"), "got: {err}");
+        assert!(
+            err.to_string().contains("kdfparams do not match"),
+            "got: {err}"
+        );
     }
 
     #[test]
@@ -467,9 +488,18 @@ mod tests {
             let KdfparamsType::Scrypt { n, r, p, salt, .. } = ks.crypto.kdfparams.clone() else {
                 unreachable!("encrypt always writes scrypt params")
             };
-            ks.crypto.kdfparams = KdfparamsType::Scrypt { n, r, p, dklen, salt };
+            ks.crypto.kdfparams = KdfparamsType::Scrypt {
+                n,
+                r,
+                p,
+                dklen,
+                salt,
+            };
             let err = decrypt(&ks, "pw").unwrap_err();
-            assert!(err.to_string().contains("dklen"), "dklen={dklen}, got: {err}");
+            assert!(
+                err.to_string().contains("dklen"),
+                "dklen={dklen}, got: {err}"
+            );
         }
     }
 
@@ -512,7 +542,12 @@ mod tests {
         let KdfparamsType::Pbkdf2 { c, dklen, salt, .. } = ks.crypto.kdfparams.clone() else {
             unreachable!("fixture uses pbkdf2 params")
         };
-        ks.crypto.kdfparams = KdfparamsType::Pbkdf2 { c, dklen, prf: "hmac-sha512".into(), salt };
+        ks.crypto.kdfparams = KdfparamsType::Pbkdf2 {
+            c,
+            dklen,
+            prf: "hmac-sha512".into(),
+            salt,
+        };
         let err = decrypt(&ks, "testpassword").unwrap_err();
         assert!(err.to_string().contains("prf"), "got: {err}");
     }

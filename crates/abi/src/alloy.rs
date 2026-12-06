@@ -27,7 +27,11 @@ fn param_from_json(param: &Param) -> Result<TronAbiParam, TronAbiConversionError
         return Err(TronAbiConversionError::InvalidType(param.ty.clone()));
     }
 
-    Ok(TronAbiParam { indexed: false, name: param.name.clone(), ty })
+    Ok(TronAbiParam {
+        indexed: false,
+        name: param.name.clone(),
+        ty,
+    })
 }
 
 fn event_param_from_json(param: &EventParam) -> Result<TronAbiParam, TronAbiConversionError> {
@@ -41,7 +45,11 @@ fn event_param_from_json(param: &EventParam) -> Result<TronAbiParam, TronAbiConv
         return Err(TronAbiConversionError::InvalidType(param.ty.clone()));
     }
 
-    Ok(TronAbiParam { indexed: param.indexed, name: param.name.clone(), ty })
+    Ok(TronAbiParam {
+        indexed: param.indexed,
+        name: param.name.clone(),
+        ty,
+    })
 }
 
 fn param_to_json(param: &TronAbiParam) -> Result<Param, TronAbiConversionError> {
@@ -113,8 +121,10 @@ fn entry_from_json(
     state_mutability: TronAbiStateMutability,
     anonymous: bool,
 ) -> TronAbiEntry {
-    let constant =
-        matches!(state_mutability, TronAbiStateMutability::Pure | TronAbiStateMutability::View);
+    let constant = matches!(
+        state_mutability,
+        TronAbiStateMutability::Pure | TronAbiStateMutability::View
+    );
     let payable = state_mutability == TronAbiStateMutability::Payable;
     TronAbiEntry {
         entry_type,
@@ -161,7 +171,11 @@ impl TronAbi {
         let mut entries = Vec::with_capacity(abi.len());
 
         if let Some(item) = &abi.constructor {
-            let inputs = item.inputs.iter().map(param_from_json).collect::<Result<_, _>>()?;
+            let inputs = item
+                .inputs
+                .iter()
+                .map(param_from_json)
+                .collect::<Result<_, _>>()?;
             entries.push(entry_from_json(
                 TronAbiEntryType::Constructor,
                 String::new(),
@@ -193,8 +207,16 @@ impl TronAbi {
         }
         for item in abi.functions() {
             validate_name(&item.name, false)?;
-            let inputs = item.inputs.iter().map(param_from_json).collect::<Result<_, _>>()?;
-            let outputs = item.outputs.iter().map(param_from_json).collect::<Result<_, _>>()?;
+            let inputs = item
+                .inputs
+                .iter()
+                .map(param_from_json)
+                .collect::<Result<_, _>>()?;
+            let outputs = item
+                .outputs
+                .iter()
+                .map(param_from_json)
+                .collect::<Result<_, _>>()?;
             entries.push(entry_from_json(
                 TronAbiEntryType::Function,
                 item.name.clone(),
@@ -206,7 +228,11 @@ impl TronAbi {
         }
         for item in abi.events() {
             validate_name(&item.name, false)?;
-            let inputs = item.inputs.iter().map(event_param_from_json).collect::<Result<_, _>>()?;
+            let inputs = item
+                .inputs
+                .iter()
+                .map(event_param_from_json)
+                .collect::<Result<_, _>>()?;
             entries.push(entry_from_json(
                 TronAbiEntryType::Event,
                 item.name.clone(),
@@ -218,7 +244,11 @@ impl TronAbi {
         }
         for item in abi.errors() {
             validate_name(&item.name, false)?;
-            let inputs = item.inputs.iter().map(param_from_json).collect::<Result<_, _>>()?;
+            let inputs = item
+                .inputs
+                .iter()
+                .map(param_from_json)
+                .collect::<Result<_, _>>()?;
             entries.push(entry_from_json(
                 TronAbiEntryType::Error,
                 item.name.clone(),
@@ -281,8 +311,11 @@ impl TronAbi {
                     if result.constructor.is_some() {
                         return Err(TronAbiConversionError::DuplicateEntry("constructor"));
                     }
-                    let inputs =
-                        entry.inputs.iter().map(param_to_json).collect::<Result<_, _>>()?;
+                    let inputs = entry
+                        .inputs
+                        .iter()
+                        .map(param_to_json)
+                        .collect::<Result<_, _>>()?;
                     result.constructor = Some(Constructor {
                         inputs,
                         state_mutability: state_to_json(
@@ -295,10 +328,16 @@ impl TronAbi {
                 }
                 TronAbiEntryType::Function => {
                     validate_name(&entry.name, false)?;
-                    let inputs =
-                        entry.inputs.iter().map(param_to_json).collect::<Result<_, _>>()?;
-                    let outputs =
-                        entry.outputs.iter().map(param_to_json).collect::<Result<_, _>>()?;
+                    let inputs = entry
+                        .inputs
+                        .iter()
+                        .map(param_to_json)
+                        .collect::<Result<_, _>>()?;
+                    let outputs = entry
+                        .outputs
+                        .iter()
+                        .map(param_to_json)
+                        .collect::<Result<_, _>>()?;
                     let function = Function {
                         name: entry.name.clone(),
                         inputs,
@@ -310,15 +349,29 @@ impl TronAbi {
                             false,
                         )?,
                     };
-                    result.functions.entry(entry.name.clone()).or_default().push(function);
+                    result
+                        .functions
+                        .entry(entry.name.clone())
+                        .or_default()
+                        .push(function);
                 }
                 TronAbiEntryType::Event => {
                     validate_name(&entry.name, false)?;
-                    let inputs =
-                        entry.inputs.iter().map(event_param_to_json).collect::<Result<_, _>>()?;
-                    let event =
-                        Event { name: entry.name.clone(), inputs, anonymous: entry.anonymous };
-                    result.events.entry(entry.name.clone()).or_default().push(event);
+                    let inputs = entry
+                        .inputs
+                        .iter()
+                        .map(event_param_to_json)
+                        .collect::<Result<_, _>>()?;
+                    let event = Event {
+                        name: entry.name.clone(),
+                        inputs,
+                        anonymous: entry.anonymous,
+                    };
+                    result
+                        .events
+                        .entry(entry.name.clone())
+                        .or_default()
+                        .push(event);
                 }
                 TronAbiEntryType::Fallback => {
                     if result.fallback.is_some() {
@@ -348,10 +401,20 @@ impl TronAbi {
                 }
                 TronAbiEntryType::Error => {
                     validate_name(&entry.name, false)?;
-                    let inputs =
-                        entry.inputs.iter().map(param_to_json).collect::<Result<_, _>>()?;
-                    let error = JsonAbiError { name: entry.name.clone(), inputs };
-                    result.errors.entry(entry.name.clone()).or_default().push(error);
+                    let inputs = entry
+                        .inputs
+                        .iter()
+                        .map(param_to_json)
+                        .collect::<Result<_, _>>()?;
+                    let error = JsonAbiError {
+                        name: entry.name.clone(),
+                        inputs,
+                    };
+                    result
+                        .errors
+                        .entry(entry.name.clone())
+                        .or_default()
+                        .push(error);
                 }
                 TronAbiEntryType::Unknown(value) => {
                     return Err(TronAbiConversionError::UnknownEntryType(value));
@@ -485,6 +548,9 @@ mod tests {
             }],
         };
 
-        assert_eq!(tron.try_to_json_abi(), Err(TronAbiConversionError::ConflictingMutability));
+        assert_eq!(
+            tron.try_to_json_abi(),
+            Err(TronAbiConversionError::ConflictingMutability)
+        );
     }
 }

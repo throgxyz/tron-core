@@ -34,7 +34,12 @@ inspecting a transaction costs nothing on the path that only sends it.
 
 ## What is public but not an API
 
-Three modules are public and hidden from the docs, listed together under `spi`:
+Use `RawTransaction::from_raw_data_hex` to verify an HTTP node's unsigned
+transaction and `SignedTransaction::decode_with_tx_id` to verify a complete
+protobuf envelope. Public constructors on domain models let adapters translate
+their own wire formats.
+
+The protocol modules are public and hidden from the docs:
 
 | Module | Holds |
 | --- | --- |
@@ -42,10 +47,8 @@ Three modules are public and hidden from the docs, listed together under `spi`:
 | `codec` | the domain ↔ protobuf mapping, some 53 functions |
 | `light_block` | protobuf views that decode a block without its transactions |
 
-They are public because a transport in another crate has to reach them, and they
-are here rather than in a transport crate because the domain types are
-`#[non_exhaustive]` — only this crate can construct one, so the mapping onto them
-has to live alongside them.
+Transport implementations can use these modules when they need to work
+directly with the TRON protobuf schema.
 
 None of the three follows semver. `proto` tracks the TRON protobuf schema, which
 changes outside this crate's control; the other two change whenever the mapping
@@ -59,6 +62,6 @@ crate here needs `protoc` to build.
 
 | Feature | Default | Effect |
 | --- | --- | --- |
-| `test-utils` | no | Builders for the node-response types, which are `#[non_exhaustive]` and so cannot be constructed outside this crate. For tests in dependent crates; not for production code. |
+| `test-utils` | no | Convenience fixtures for tests in dependent crates. |
 
 [`tronz-provider`]: https://docs.rs/tronz-provider

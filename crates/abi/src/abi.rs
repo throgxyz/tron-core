@@ -16,7 +16,9 @@ impl TronAbi {
     /// Creates an empty TRON ABI.
     #[inline]
     pub const fn new() -> Self {
-        Self { entries: Vec::new() }
+        Self {
+            entries: Vec::new(),
+        }
     }
 
     /// Returns the number of entries in the ABI.
@@ -55,7 +57,9 @@ impl TronAbi {
         &self,
         entry_type: TronAbiEntryType,
     ) -> impl Iterator<Item = &TronAbiEntry> + '_ {
-        self.entries.iter().filter(move |entry| entry.entry_type == entry_type)
+        self.entries
+            .iter()
+            .filter(move |entry| entry.entry_type == entry_type)
     }
 
     /// Returns an iterator over the function entries, in node order.
@@ -116,14 +120,17 @@ impl TronAbi {
         entry_type: TronAbiEntryType,
         name: &'a str,
     ) -> impl Iterator<Item = &'a TronAbiEntry> + 'a {
-        self.items_of(entry_type).filter(move |entry| entry.name == name)
+        self.items_of(entry_type)
+            .filter(move |entry| entry.name == name)
     }
 }
 
 impl FromIterator<TronAbiEntry> for TronAbi {
     #[inline]
     fn from_iter<T: IntoIterator<Item = TronAbiEntry>>(iter: T) -> Self {
-        Self { entries: iter.into_iter().collect() }
+        Self {
+            entries: iter.into_iter().collect(),
+        }
     }
 }
 
@@ -165,15 +172,24 @@ mod tests {
     #[test]
     fn collection_helpers_preserve_order() {
         let abi: TronAbi = [
-            TronAbiEntry { entry_type: TronAbiEntryType::Constructor, ..Default::default() },
-            TronAbiEntry { entry_type: TronAbiEntryType::Function, ..Default::default() },
+            TronAbiEntry {
+                entry_type: TronAbiEntryType::Constructor,
+                ..Default::default()
+            },
+            TronAbiEntry {
+                entry_type: TronAbiEntryType::Function,
+                ..Default::default()
+            },
         ]
         .into_iter()
         .collect();
 
         assert_eq!(abi.len(), 2);
         assert!(!abi.is_empty());
-        assert_eq!(abi.items().nth(1).unwrap().entry_type, TronAbiEntryType::Function);
+        assert_eq!(
+            abi.items().nth(1).unwrap().entry_type,
+            TronAbiEntryType::Function
+        );
     }
 
     #[test]
@@ -194,9 +210,17 @@ mod tests {
     fn sample_abi() -> TronAbi {
         [
             named(TronAbiEntryType::Constructor, "", &["uint256"]),
-            named(TronAbiEntryType::Function, "transfer", &["address", "uint256"]),
+            named(
+                TronAbiEntryType::Function,
+                "transfer",
+                &["address", "uint256"],
+            ),
             named(TronAbiEntryType::Function, "transfer", &["address"]),
-            named(TronAbiEntryType::Event, "Transfer", &["address", "address", "uint256"]),
+            named(
+                TronAbiEntryType::Event,
+                "Transfer",
+                &["address", "address", "uint256"],
+            ),
             named(TronAbiEntryType::Error, "InsufficientBalance", &["uint256"]),
         ]
         .into_iter()
@@ -217,16 +241,29 @@ mod tests {
     fn lookup_by_name_yields_every_overload_in_node_order() {
         let abi = sample_abi();
 
-        let signatures: Vec<_> =
-            abi.functions_by_name("transfer").filter_map(TronAbiEntry::signature).collect();
-        assert_eq!(signatures, ["transfer(address,uint256)", "transfer(address)"]);
+        let signatures: Vec<_> = abi
+            .functions_by_name("transfer")
+            .filter_map(TronAbiEntry::signature)
+            .collect();
+        assert_eq!(
+            signatures,
+            ["transfer(address,uint256)", "transfer(address)"]
+        );
 
         assert_eq!(
-            abi.events_by_name("Transfer").next().unwrap().signature().as_deref(),
+            abi.events_by_name("Transfer")
+                .next()
+                .unwrap()
+                .signature()
+                .as_deref(),
             Some("Transfer(address,address,uint256)")
         );
         assert_eq!(
-            abi.errors_by_name("InsufficientBalance").next().unwrap().signature().as_deref(),
+            abi.errors_by_name("InsufficientBalance")
+                .next()
+                .unwrap()
+                .signature()
+                .as_deref(),
             Some("InsufficientBalance(uint256)")
         );
     }

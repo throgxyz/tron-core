@@ -207,7 +207,7 @@ use tron_contract::tron_sol;
 
 tron_sol! {
     #[sol(rpc)]
-#   #[tron_sol(tronz_crate = ::tron_contract)]
+#   #[tron_sol(runtime_crate = ::tron_contract)]
     interface IToken {
         function balanceOf(address owner) external view returns (uint256);
         event Transfer(address indexed from, address indexed to, uint256 value);
@@ -241,7 +241,7 @@ use futures::StreamExt;
 # use tron_contract::tron_sol;
 # tron_sol! {
 #     #[sol(rpc)]
-#     #[tron_sol(tronz_crate = ::tron_contract)]
+#     #[tron_sol(runtime_crate = ::tron_contract)]
 #     interface IToken {
 #         event Transfer(address indexed from, address indexed to, uint256 value);
 #     }

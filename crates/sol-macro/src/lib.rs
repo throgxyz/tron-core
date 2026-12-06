@@ -39,7 +39,7 @@ pub fn tron_sol(input: TokenStream) -> TokenStream {
 
 struct TronSol {
     items: Vec<SolItem>,
-    krate: TokenStream2,
+    krate: Option<TokenStream2>,
     /// Pre-built tokens to forward to `alloy::sol!`; set when input is JSON ABI
     /// so that `expand` emits the generated Solidity interface rather than the
     /// raw `Name, "path.json"` abigen tokens.
@@ -71,12 +71,8 @@ impl Parse for TronSol {
         }
 
         // ── Standard Solidity form ────────────────────────────────────────────
-        let mut items = Vec::new();
-        while !input.is_empty() {
-            items.push(input.parse::<SolItem>()?);
-        }
-
-        let krate = tronz_crate_path(&items)?;
+        let SolFile { attrs, items } = input.parse()?;
+        let krate = runtime_crate_path(&attrs, &items)?;
 
         Ok(Self {
             items,
@@ -173,7 +169,7 @@ impl TronSol {
             )
         })?;
 
-        // `full_ts` is re-parsed by tronz to build `SolItem`s — it needs both the
+        // `full_ts` is re-parsed by this macro to build `SolItem`s — it needs both the
         // inner and outer attrs so `expand_contract` sees `#[sol(rpc)]` on the item.
         let full_ts = quote! { #(#inner_attrs)* #(#attrs)* #bytecode_attr #sol_ts };
 
@@ -188,8 +184,8 @@ impl TronSol {
                 format!("failed to parse generated Solidity interface: {e}"),
             )
         })?;
-        let items = file.items;
-        let krate = tronz_crate_path(&items)?;
+        let SolFile { attrs, items } = file;
+        let krate = runtime_crate_path(&attrs, &items)?;
 
         Ok(Self {
             items,
@@ -201,10 +197,12 @@ impl TronSol {
 
     fn expand(&self, original: TokenStream2) -> Result<TokenStream2> {
         // All runtime paths go through `__private` to avoid a direct dependency
-        // on tronz-contract from this proc-macro crate.
+        // on tron-contract from this proc-macro crate.
         let kpriv = {
-            let k = &self.krate;
-            quote!(#k::__private)
+            match &self.krate {
+                Some(path) => quote!(#path::__private),
+                None => quote!(::tron_contract::__private),
+            }
         };
         let alloy = quote!(#kpriv::alloy_sol_types);
 
@@ -428,7 +426,7 @@ impl TronSol {
 
                 let (ctor_decls, ctor_names, ctor_values) = match &constructor {
                     None => (vec![], vec![], vec![]),
-                    Some(c) => collect_params(&c.parameters, &cx)?,
+                    Some(c) => collect_params(&c.parameters, &cx, true)?,
                 };
 
                 let ctor_sig = quote!(#(, #ctor_decls)*);
@@ -440,7 +438,7 @@ impl TronSol {
                         [
                             &BYTECODE[..],
                             &#alloy::SolConstructor::abi_encode(&constructorCall {
-                                #(#ctor_names: #ctor_values),*
+                                #(#ctor_values),*
                             })[..]
                         ].concat()
                     ))
@@ -631,26 +629,25 @@ impl TronSol {
     }
 }
 
-/// Resolve the runtime crate path from `#[tron_sol(tronz_crate = <path>)]`,
-/// which may appear on any item; the last one wins. Defaults to the umbrella
-/// crate's `contract` module.
-fn tronz_crate_path(items: &[SolItem]) -> Result<TokenStream2> {
-    let mut krate: TokenStream2 = quote!(::tron_contract);
-    for item in items {
-        let Some(attrs) = item.attrs() else { continue };
-        for attr in attrs {
-            if attr.path().is_ident("tron_sol") {
-                attr.parse_nested_meta(|meta| {
-                    if meta.path.is_ident("tronz_crate") {
-                        let path: syn::Path = meta.value()?.parse()?;
-                        krate = quote!(#path);
-                        Ok(())
-                    } else {
-                        Err(meta.error("unknown `tron_sol` option; expected `tronz_crate`"))
-                    }
-                })?;
+/// Resolve the runtime path. Item attributes can override an inner default.
+fn runtime_crate_path(
+    inner_attrs: &[Attribute],
+    items: &[SolItem],
+) -> Result<Option<TokenStream2>> {
+    let mut krate = None;
+    let attrs = inner_attrs
+        .iter()
+        .chain(items.iter().filter_map(SolItem::attrs).flatten());
+    for attr in attrs.filter(|attr| attr.path().is_ident("tron_sol")) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("runtime_crate") || meta.path.is_ident("tronz_crate") {
+                let path: syn::Path = meta.value()?.parse()?;
+                krate = Some(quote!(#path));
+                Ok(())
+            } else {
+                Err(meta.error("unknown `tron_sol` option; expected `runtime_crate`"))
             }
-        }
+        })?;
     }
     Ok(krate)
 }
@@ -801,7 +798,7 @@ fn rewrite_attr(inner: TokenStream2) -> Option<TokenStream2> {
 /// Drop the `rpc` entry from the comma-separated meta list inside `#[sol(...)]`,
 /// preserving the rest.
 ///
-/// `bytecode` and `deployed_bytecode` are read by tronz for its deploy helpers
+/// `bytecode` and `deployed_bytecode` are read by tron-contract for its deploy helpers
 /// but deliberately left in place, so that `sol!` still emits the `BYTECODE` and
 /// `DEPLOYED_BYTECODE` constants even for a contract without `#[sol(rpc)]`.
 fn filter_sol_meta(stream: TokenStream2) -> TokenStream2 {
@@ -883,15 +880,15 @@ fn expand_method(
     let fn_ident = format_ident!("{}", method_name);
     let call_struct = format_ident!("{}Call", call_base);
 
-    let (decls, names, values) = collect_params(&f.parameters, cx)?;
-
     // `sol!` deconstructs a call taking exactly one unnamed parameter into a
     // tuple struct (`fooCall(pub U256)`); every other shape gets named fields.
     let params = &f.parameters;
-    let init = if params.len() == 1 && params.first().is_some_and(|p| p.name.is_none()) {
+    let tuple_call = params.len() == 1 && params.first().is_some_and(|p| p.name.is_none());
+    let (decls, _, values) = collect_params(params, cx, !tuple_call)?;
+    let init = if tuple_call {
         quote!(#call_struct(#(#values),*))
     } else {
-        quote!(#call_struct { #(#names: #values),* })
+        quote!(#call_struct { #(#values),* })
     };
 
     Ok(quote! {
@@ -904,12 +901,12 @@ fn expand_method(
 
 /// Maps a parameter list to `(decls, names, values)`:
 /// - `decls`  — typed parameter declarations (`field: Type`)
-/// - `names`  — bare field idents, for forwarding and struct init LHS
-/// - `values` — value expressions (`Into::into(field)` or `field`), for struct init RHS and ABI
-///   encoding
+/// - `names`  — bare field idents for forwarding
+/// - `values` — constructor arguments, emitted as field initializers for named structs
 fn collect_params(
     parameters: &syn_solidity::ParameterList,
     cx: &Cx<'_>,
+    named_fields: bool,
 ) -> Result<(Vec<TokenStream2>, Vec<Ident2>, Vec<TokenStream2>)> {
     let aprim = cx.aprim;
     let mut decls = Vec::new();
@@ -923,26 +920,25 @@ fn collect_params(
             Some(n) => n.0.clone(),
             None => format_ident!("_{}", i),
         };
-        match &var.ty {
-            // A contract-typed parameter is an `address` too, so both take
-            // anything convertible into one.
-            SolType::Address(..) => {
-                decls.push(quote!(#field: impl ::core::convert::Into<#aprim::Address>));
-                names.push(field.clone());
-                values.push(quote!(::core::convert::Into::into(#field)));
-            }
-            SolType::Custom(path) if names_a_contract(path, cx) => {
-                decls.push(quote!(#field: impl ::core::convert::Into<#aprim::Address>));
-                names.push(field.clone());
-                values.push(quote!(::core::convert::Into::into(#field)));
-            }
-            other => {
-                let ty = rust_ty(other, cx)?;
-                decls.push(quote!(#field: #ty));
-                names.push(field.clone());
-                values.push(quote!(#field));
-            }
+        // A contract-typed parameter is an `address` too, so both take
+        // anything convertible into one.
+        let is_address = matches!(var.ty, SolType::Address(..))
+            || matches!(&var.ty, SolType::Custom(path) if names_a_contract(path, cx));
+        if is_address {
+            decls.push(quote!(#field: impl ::core::convert::Into<#aprim::Address>));
+            let converted = quote!(::core::convert::Into::into(#field));
+            let value = if named_fields {
+                quote!(#field: #converted)
+            } else {
+                converted
+            };
+            values.push(value);
+        } else {
+            let ty = rust_ty(&var.ty, cx)?;
+            decls.push(quote!(#field: #ty));
+            values.push(quote!(#field));
         }
+        names.push(field);
     }
     Ok((decls, names, values))
 }

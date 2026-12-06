@@ -18,7 +18,11 @@ impl Log {
     ///
     /// Decoders use this to round-trip node responses even when malformed.
     pub fn new_unchecked(address: Address, topics: Vec<B256>, data: impl Into<Bytes>) -> Self {
-        Self { address, topics, data: data.into() }
+        Self {
+            address,
+            topics,
+            data: data.into(),
+        }
     }
 
     /// Construct a log, returning `None` if it carries more than four topics.

@@ -177,7 +177,8 @@ impl Add for Trx {
     /// Panics on `i64` overflow or a negative result. Use
     /// [`Trx::checked_add`] for a non-panicking alternative.
     fn add(self, rhs: Trx) -> Trx {
-        self.checked_add(rhs).expect("TRX addition overflows or contains a negative operand")
+        self.checked_add(rhs)
+            .expect("TRX addition overflows or contains a negative operand")
     }
 }
 
@@ -264,7 +265,7 @@ mod tests {
         assert!("1.000000garbage".parse::<Trx>().is_err());
         assert!(" 1 ".parse::<Trx>().is_err());
         assert!("+1".parse::<Trx>().is_err());
-        assert!("1.金额".parse::<Trx>().is_err());
+        assert!("1.\u{91d1}\u{989d}".parse::<Trx>().is_err());
     }
 
     #[test]

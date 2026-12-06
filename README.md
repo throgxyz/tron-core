@@ -16,7 +16,11 @@ This workspace is the **tron-core** repository from the Final Architecture Decis
 Consumers:
 
 - **[tronz](https://github.com/throgxyz/tronz)** — native gRPC SDK (`tron-provider`, facade, AWS signer)
-- **tronvia** (forthcoming) — universal HTTP SDK
+- **tronvia** — TRON HTTP and TronGrid SDK
+
+## Usage
+
+[Workspace structure and usage](docs/usage.md)
 
 ## License
 

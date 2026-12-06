@@ -143,8 +143,11 @@ impl<P: ContractReadProvider + Clone> CallBuilder<P> {
     /// Returns the raw ABI-encoded output bytes.
     pub async fn call(self) -> Result<Bytes> {
         let result = self.provider.call_contract(self.read_params()).await?;
-        if result.revert_reason.is_some() {
-            return Err(ContractError::Revert(result.output));
+        if let Some(reason) = result.revert_reason {
+            return Err(ContractError::RevertWithReason {
+                data: result.output,
+                reason,
+            });
         }
         Ok(result.output)
     }
@@ -192,7 +195,9 @@ impl<P: ContractWriteProvider + Clone> CallBuilder<P> {
     /// Execute as a **state-changing call** (`trigger_smart_contract`).
     ///
     /// Requires a signer to be attached to the provider. The transaction is
-    /// filled (TAPOS, fee-limit), signed, and broadcast.
+    /// filled (TAPOS, fee-limit), signed, and broadcast. Use
+    /// [`PendingContractTx::get_successful_receipt`](crate::PendingContractTx::get_successful_receipt)
+    /// to wait for successful execution.
     pub async fn send(self) -> Result<P::Pending> {
         let request = self.to_request()?;
         self.provider.send_transaction(request).await
@@ -220,6 +225,23 @@ mod tests {
             .unwrap();
 
         assert_eq!(request.fee_limit, Some(limit));
+    }
+
+    #[tokio::test]
+    async fn constant_call_preserves_revert_data_and_reason() {
+        let data = Bytes::from_static(&[1, 2, 3]);
+        let provider = TestProvider {
+            output: data.clone(),
+            revert_reason: Some("transfer rejected".into()),
+            ..Default::default()
+        };
+        let error = CallBuilder::new(provider, Address::ZERO, Bytes::new())
+            .call()
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.as_revert_data(), Some(&data));
+        assert_eq!(error.revert_reason(), Some("transfer rejected"));
     }
 
     #[test]

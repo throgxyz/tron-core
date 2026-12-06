@@ -29,7 +29,11 @@ impl RecoverableSignature {
         let mut s = [0u8; 32];
         r.copy_from_slice(&bytes[..32]);
         s.copy_from_slice(&bytes[32..]);
-        Self { r, s, v: recovery_id.to_byte() }
+        Self {
+            r,
+            s,
+            v: recovery_id.to_byte(),
+        }
     }
 
     /// Parse the 65-byte `r || s || v` representation.
@@ -153,7 +157,11 @@ impl TryFrom<RecoverableSignature> for (Signature, RecoveryId) {
 
 impl fmt::Debug for RecoverableSignature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "RecoverableSignature(0x{})", hex::encode(self.to_bytes()))
+        write!(
+            f,
+            "RecoverableSignature(0x{})",
+            hex::encode(self.to_bytes())
+        )
     }
 }
 
@@ -227,7 +235,10 @@ mod tests {
             assert!(matches!(sig.to_bytes()[64], 0 | 1));
             assert!(matches!(sig.to_legacy_bytes()[64], 27 | 28));
             assert_eq!(sig.to_bytes()[..64], sig.to_legacy_bytes()[..64]);
-            assert_eq!(RecoverableSignature::from_bytes(&sig.to_legacy_bytes()).unwrap(), sig);
+            assert_eq!(
+                RecoverableSignature::from_bytes(&sig.to_legacy_bytes()).unwrap(),
+                sig
+            );
         }
     }
 
@@ -239,9 +250,14 @@ mod tests {
 
         assert_eq!(<[u8; SIGNATURE_LEN]>::from(signature), bytes);
         assert_eq!(<[u8; SIGNATURE_LEN]>::from(&signature), bytes);
-        assert_eq!(hex::encode(bytes).parse::<RecoverableSignature>().unwrap(), signature);
         assert_eq!(
-            format!("0x{}", hex::encode(bytes)).parse::<RecoverableSignature>().unwrap(),
+            hex::encode(bytes).parse::<RecoverableSignature>().unwrap(),
+            signature
+        );
+        assert_eq!(
+            format!("0x{}", hex::encode(bytes))
+                .parse::<RecoverableSignature>()
+                .unwrap(),
             signature
         );
     }

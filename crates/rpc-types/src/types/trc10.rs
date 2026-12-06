@@ -23,3 +23,26 @@ pub struct AssetInfo {
     /// Token description URL.
     pub url: String,
 }
+
+impl AssetInfo {
+    /// Construct this model from fields supplied by a node or adapter.
+    pub fn new(
+        id: String,
+        name: String,
+        abbr: String,
+        decimals: i32,
+        owner: Address,
+        total_supply: i64,
+        url: String,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            abbr,
+            decimals,
+            owner,
+            total_supply,
+            url,
+        }
+    }
+}

@@ -5,7 +5,7 @@ use std::fmt::Display;
 use alloy_primitives::{B256, Selector};
 use alloy_sol_types::{SolError, SolInterface};
 use thiserror::Error;
-use tron_primitives::Bytes;
+use tron_primitives::{Bytes, TxId};
 use tron_rpc_types::TransactionInfo;
 
 /// The result type for contract operations.
@@ -25,6 +25,16 @@ pub enum ContractError {
     /// A node or transport failure, carried as a message.
     #[error("transport error: {0}")]
     Transport(String),
+
+    /// The node did not acknowledge the broadcast. The transaction may still be included.
+    #[error("transaction {tx_id} was broadcast but not acknowledged: {source}")]
+    BroadcastUnconfirmed {
+        /// Locally computed ID of the transaction that was sent.
+        tx_id: TxId,
+        /// Failure to obtain an acknowledgement.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
 
     /// The call cannot be made because of how it was built.
     ///
@@ -55,6 +65,14 @@ pub enum ContractError {
     /// [`as_decoded_interface_error`]: ContractError::as_decoded_interface_error
     #[error("contract call reverted")]
     Revert(Bytes),
+    /// The contract reverted and the node supplied a diagnostic message.
+    #[error("contract call reverted: {reason}")]
+    RevertWithReason {
+        /// Raw ABI-encoded revert data.
+        data: Bytes,
+        /// The diagnostic message supplied by the node.
+        reason: String,
+    },
     /// The requested event topic was not found in the ABI.
     #[error("unknown event topic: {0}")]
     UnknownEvent(B256),
@@ -86,6 +104,14 @@ impl From<alloy_sol_types::Error> for ContractError {
 }
 
 impl ContractError {
+    /// The transaction ID to look up when a broadcast was not acknowledged.
+    pub const fn tx_id(&self) -> Option<TxId> {
+        match self {
+            Self::BroadcastUnconfirmed { tx_id, .. } => Some(*tx_id),
+            _ => None,
+        }
+    }
+
     /// A caller-misuse error from a message.
     #[cold]
     pub fn local_usage_str(err: &str) -> Self {
@@ -111,10 +137,17 @@ impl ContractError {
     ///
     /// [`Revert`]: ContractError::Revert
     pub fn as_revert_data(&self) -> Option<&Bytes> {
-        if let Self::Revert(data) = self {
-            Some(data)
-        } else {
-            None
+        match self {
+            Self::Revert(data) | Self::RevertWithReason { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The diagnostic reason supplied by the node, if available.
+    pub fn revert_reason(&self) -> Option<&str> {
+        match self {
+            Self::RevertWithReason { reason, .. } => Some(reason),
+            _ => None,
         }
     }
 

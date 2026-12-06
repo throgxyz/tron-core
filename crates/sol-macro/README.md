@@ -1,17 +1,14 @@
 # tron-sol-macro
 
-The `tron_sol!` procedural macro for the
-[tronz](https://github.com/throgxyz/tronz) TRON SDK — a TRON-aware superset of
-Alloy's `sol!`.
+The `tron_sol!` procedural macro extends Alloy's `sol!` with TRON contract bindings.
 
 `tron_sol!` forwards its entire input to `alloy_sol_types::sol!` to generate the
 Solidity type layer (`…Call` structs, events, errors, custom types,
 free-standing `struct`/`enum`/`type` definitions, …) and *additionally*
 generates a provider-bound `Instance` for every `contract`/`interface` carrying
-`#[sol(rpc)]`, wired to tronz's `ContractReadProvider`.
+`#[sol(rpc)]`, wired to `tron_contract::ContractReadProvider`.
 
-Use it through the facade as `tronz::tron_sol!`, or as
-`tron_contract::tron_sol!`.
+Use it as `tron_contract::tron_sol!`.
 
 ## Inline Solidity
 
@@ -65,7 +62,8 @@ tron_sol! {
 | `#[sol(rpc)]` | Also generate a `ContractReadProvider`-bound `Instance` |
 | `#[sol(bytecode = "0x…")]` | Embed creation bytecode as `BYTECODE`; with `#[sol(rpc)]`, also generate `deploy_builder` / `deploy` |
 | `#[sol(deployed_bytecode = "0x…")]` | Embed the runtime bytecode as `DEPLOYED_BYTECODE` |
-| `#[tron_sol(tronz_crate = <path>)]` | Override the runtime crate path (defaults to `::tron_contract`) |
+| `#[tron_sol(runtime_crate = <path>)]` | Override the runtime crate path (defaults to `::tron_contract`) |
+| `#![tron_sol(runtime_crate = <path>)]` | Set the default runtime path for the invocation |
 
 ## Limits of the generated instance layer
 

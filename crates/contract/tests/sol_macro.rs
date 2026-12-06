@@ -12,7 +12,7 @@ use tron_primitives::{Address, Bytes, U256};
 
 tron_sol! {
     #[sol(rpc)]
-    #[tron_sol(tronz_crate = ::tron_contract)]
+    #[tron_sol(runtime_crate = ::tron_contract)]
     interface IERC20 {
         function name() external view returns (string);
         function decimals() external view returns (uint8);

@@ -128,7 +128,9 @@ impl LocalSigner {
 impl core::fmt::Debug for LocalSigner {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         // Never print the private key.
-        f.debug_struct("LocalSigner").field("address", &self.address).finish_non_exhaustive()
+        f.debug_struct("LocalSigner")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
     }
 }
 
@@ -232,7 +234,11 @@ mod tests {
         let signer = LocalSigner::from_hex(KEY).unwrap();
 
         let sig = signer.sign_message_sync(b"hello world").unwrap();
-        assert!(tron_primitives::verify_message(b"hello world", &sig, signer.address()));
+        assert!(tron_primitives::verify_message(
+            b"hello world",
+            &sig,
+            signer.address()
+        ));
         assert!(matches!(sig.to_bytes()[64], 0 | 1));
     }
 
@@ -241,7 +247,10 @@ mod tests {
         let signer = LocalSigner::from_hex(KEY).unwrap();
         let hash = B256::repeat_byte(0xab);
 
-        assert_eq!(signer.sign_hash_sync(&hash).unwrap(), signer.sign_hash(&hash).await.unwrap());
+        assert_eq!(
+            signer.sign_hash_sync(&hash).unwrap(),
+            signer.sign_hash(&hash).await.unwrap()
+        );
         assert_eq!(
             signer.sign_message_sync(b"hello world").unwrap(),
             signer.sign_message(b"hello world").await.unwrap()
@@ -254,7 +263,10 @@ mod tests {
 
         let signer = LocalSigner::from_hex(KEY).unwrap();
         let sig = signer.sign_message(b"hello world").await.unwrap();
-        assert_eq!(recover_message_address(b"hello world", &sig).unwrap(), signer.address());
+        assert_eq!(
+            recover_message_address(b"hello world", &sig).unwrap(),
+            signer.address()
+        );
         assert!(verify_message(b"hello world", &sig, signer.address()));
         assert!(matches!(sig.to_bytes()[64], 0 | 1));
     }

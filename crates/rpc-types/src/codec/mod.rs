@@ -35,7 +35,9 @@ pub fn check_return(ret: Option<proto::Return>) -> Result<(), ResponseError> {
     if let Some(ret) = ret
         && !ret.result
     {
-        return Err(ResponseError::NodeError(String::from_utf8_lossy(&ret.message).into_owned()));
+        return Err(ResponseError::NodeError(
+            String::from_utf8_lossy(&ret.message).into_owned(),
+        ));
     }
     Ok(())
 }
@@ -57,7 +59,11 @@ fn addr(bytes: Vec<u8>) -> Result<Address, ResponseError> {
 }
 
 fn opt_addr(bytes: Vec<u8>) -> Option<Address> {
-    if bytes.is_empty() { None } else { Address::from_slice(&bytes).ok() }
+    if bytes.is_empty() {
+        None
+    } else {
+        Address::from_slice(&bytes).ok()
+    }
 }
 
 fn log_addr(bytes: Vec<u8>) -> Result<Address, ResponseError> {
@@ -79,29 +85,37 @@ fn b256(bytes: Vec<u8>) -> B256 {
         arr.copy_from_slice(&bytes);
         B256::from(arr)
     } else {
-        warn!(len = bytes.len(), "unexpected b256 byte length from node, substituting B256::ZERO");
+        warn!(
+            len = bytes.len(),
+            "unexpected b256 byte length from node, substituting B256::ZERO"
+        );
         B256::ZERO
     }
 }
 
 /// Convert a proto `Account` into `AccountInfo`.
 ///
-/// `queried` is the address that was requested — used as a fallback when the
-/// node returns an empty address field (happens for non-existent accounts on
-/// some TRON fullnode versions).
+/// A nonempty response address must match `queried`. An empty address
+/// represents an unactivated account and uses the queried address.
 pub fn account_from_proto(
     a: proto::Account,
     queried: Address,
 ) -> Result<AccountInfo, ResponseError> {
     let is_activated = !a.address.is_empty();
-    let address = if a.address.is_empty() { queried } else { addr(a.address.clone())? };
+    if is_activated && a.address != queried.as_bytes() {
+        return Err(ResponseError::Malformed(
+            "node returned a different account address".into(),
+        ));
+    }
 
     let frozen_v2 = a
         .frozen_v2
         .into_iter()
         .filter_map(|f| {
-            tron_primitives::ResourceCode::from_i32(f.r#type)
-                .map(|r| FreezeV2 { resource: r, amount: Trx::from_sun_unchecked(f.amount) })
+            tron_primitives::ResourceCode::from_i32(f.r#type).map(|r| FreezeV2 {
+                resource: r,
+                amount: Trx::from_sun_unchecked(f.amount),
+            })
         })
         .collect();
 
@@ -124,7 +138,10 @@ pub fn account_from_proto(
             addr(v.vote_address)
                 .inspect_err(|e| warn!("skipping vote entry with bad address: {e}"))
                 .ok()
-                .map(|va| Vote { vote_address: va, vote_count: v.vote_count })
+                .map(|va| Vote {
+                    vote_address: va,
+                    vote_count: v.vote_count,
+                })
         })
         .collect();
 
@@ -150,17 +167,14 @@ pub fn account_from_proto(
             .collect(),
     };
 
-    Ok(AccountInfo {
-        address,
-        balance: Trx::from_sun_unchecked(a.balance),
-        name: String::from_utf8_lossy(&a.account_name).into_owned(),
-        is_activated,
-        frozen_v2,
-        unfrozen_v2,
-        votes,
-        permissions,
-        trc10_balances: a.asset_v2,
-    })
+    let mut account = AccountInfo::new(queried, Trx::from_sun_unchecked(a.balance), is_activated);
+    account.name = String::from_utf8_lossy(&a.account_name).into_owned();
+    account.frozen_v2 = frozen_v2;
+    account.unfrozen_v2 = unfrozen_v2;
+    account.votes = votes;
+    account.permissions = permissions;
+    account.trc10_balances = a.asset_v2;
+    Ok(account)
 }
 
 fn permission_from_proto(p: proto::Permission) -> Result<Permission, ResponseError> {
@@ -171,7 +185,10 @@ fn permission_from_proto(p: proto::Permission) -> Result<Permission, ResponseErr
             addr(k.address)
                 .inspect_err(|e| warn!("skipping permission key with bad address: {e}"))
                 .ok()
-                .map(|a| PermissionKey { address: a, weight: k.weight })
+                .map(|a| PermissionKey {
+                    address: a,
+                    weight: k.weight,
+                })
         })
         .collect();
     Ok(Permission {
@@ -217,6 +234,23 @@ pub fn signed_tx_lookup(
     SignedTransaction::from_node_encoded(tx.encode_to_vec(), claimed_tx_id).map(Some)
 }
 
+/// Decode a receipt from a lookup by ID, rejecting a receipt for another transaction.
+pub fn transaction_info_lookup(
+    info: proto::TransactionInfo,
+    requested: TxId,
+) -> Result<Option<TransactionInfo>, ResponseError> {
+    let receipt = transaction_info_from_proto(info)?;
+    if receipt
+        .as_ref()
+        .is_some_and(|receipt| receipt.tx_id != requested)
+    {
+        return Err(ResponseError::Malformed(
+            "node returned a different receipt id".into(),
+        ));
+    }
+    Ok(receipt)
+}
+
 /// Returns `Ok(None)` when the node has not yet indexed the transaction
 /// (empty `id` field).  Callers that need to wait for confirmation should
 /// poll until they receive `Ok(Some(_))`.
@@ -228,38 +262,19 @@ pub fn transaction_info_from_proto(
     }
 
     let tx_id = {
-        let bytes: [u8; 32] =
-            info.id.try_into().map_err(|_| ResponseError::Malformed("bad txid length".into()))?;
+        let bytes: [u8; 32] = info
+            .id
+            .try_into()
+            .map_err(|_| ResponseError::Malformed("bad txid length".into()))?;
         TxId::from(bytes)
     };
 
     let receipt = info.receipt.unwrap_or_default();
-    let contract_result = match receipt.result {
-        0 => ContractResult::Default,
-        1 => ContractResult::Success,
-        2 => ContractResult::Revert,
-        3 => ContractResult::BadJumpDestination,
-        4 => ContractResult::OutOfMemory,
-        5 => ContractResult::PrecompiledContract,
-        6 => ContractResult::StackTooSmall,
-        7 => ContractResult::StackTooLarge,
-        8 => ContractResult::IllegalOperation,
-        9 => ContractResult::StackOverflow,
-        10 => ContractResult::OutOfEnergy,
-        11 => ContractResult::OutOfTime,
-        12 => ContractResult::JvmStackOverflow,
-        13 => ContractResult::UnknownFailure,
-        14 => ContractResult::TransferFailed,
-        15 => ContractResult::InvalidCode,
-        other => ContractResult::Other(other),
-    };
-
-    // Contract failures do not always set the top-level result code. A default
-    // receipt keeps the top-level verdict for system contracts and transfers.
-    let status = if info.result != 0 || contract_result.is_failure() {
-        TxStatus::Failed
-    } else {
+    let contract_result = ContractResult::from_code(receipt.result);
+    let status = if info.result == 0 {
         TxStatus::Success
+    } else {
+        TxStatus::Failed
     };
 
     let logs = info
@@ -288,17 +303,13 @@ pub fn transaction_info_from_proto(
         .map(internal_transaction_from_proto)
         .collect::<Result<Vec<_>, ResponseError>>()?;
 
-    Ok(Some(TransactionInfo {
+    let mut converted = TransactionInfo::new(
         tx_id,
-        block_number: info.block_number,
-        block_timestamp: info.block_time_stamp,
+        info.block_number,
+        info.block_time_stamp,
         status,
-        fee: Trx::from_sun_unchecked(info.fee),
-        energy_usage_total: receipt.energy_usage_total,
-        energy_fee: Trx::from_sun_unchecked(receipt.energy_fee),
-        net_usage: receipt.net_usage,
-        net_fee: Trx::from_sun_unchecked(receipt.net_fee),
-        receipt: ResourceReceipt {
+        contract_result,
+        ResourceReceipt {
             energy_usage: receipt.energy_usage,
             energy_fee: Trx::from_sun_unchecked(receipt.energy_fee),
             origin_energy_usage: receipt.origin_energy_usage,
@@ -307,12 +318,13 @@ pub fn transaction_info_from_proto(
             net_fee: Trx::from_sun_unchecked(receipt.net_fee),
             energy_penalty_total: receipt.energy_penalty_total,
         },
-        contract_result,
-        contract_address: opt_addr(info.contract_address),
-        logs,
-        internal_transactions,
-        revert_reason,
-    }))
+    );
+    converted.fee = Trx::from_sun_unchecked(info.fee);
+    converted.contract_address = opt_addr(info.contract_address);
+    converted.logs = logs;
+    converted.internal_transactions = internal_transactions;
+    converted.revert_reason = revert_reason;
+    Ok(Some(converted))
 }
 
 fn internal_transaction_from_proto(
@@ -330,7 +342,10 @@ fn internal_transaction_from_proto(
         call_values: tx
             .call_value_info
             .into_iter()
-            .map(|v| CallValue { amount: v.call_value, token_id: v.token_id })
+            .map(|v| CallValue {
+                amount: v.call_value,
+                token_id: v.token_id,
+            })
             .collect(),
         note: String::from_utf8_lossy(&tx.note).into_owned(),
         rejected: tx.rejected,
@@ -352,7 +367,12 @@ pub fn trigger_smart_contract_to_proto(p: TriggerSmartContract) -> proto::Trigge
 pub fn constant_result_from_extention(
     ext: proto::TransactionExtention,
 ) -> Result<ConstantCallResult, ResponseError> {
-    let output: Bytes = ext.constant_result.into_iter().next().unwrap_or_default().into();
+    let output: Bytes = ext
+        .constant_result
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+        .into();
 
     let revert_reason = if let Some(ref r) = ext.result {
         if !r.result {
@@ -368,7 +388,11 @@ pub fn constant_result_from_extention(
         None
     };
 
-    Ok(ConstantCallResult { output, energy_used: ext.energy_used, revert_reason })
+    Ok(ConstantCallResult {
+        output,
+        energy_used: ext.energy_used,
+        revert_reason,
+    })
 }
 
 pub fn smart_contract_from_proto(c: proto::SmartContract) -> SmartContractInfo {
@@ -385,7 +409,10 @@ pub fn smart_contract_from_proto(c: proto::SmartContract) -> SmartContractInfo {
 }
 
 pub fn smart_contract_info_from_wrapper(w: proto::SmartContractDataWrapper) -> SmartContractInfo {
-    let mut info = w.smart_contract.map(smart_contract_from_proto).unwrap_or_default();
+    let mut info = w
+        .smart_contract
+        .map(smart_contract_from_proto)
+        .unwrap_or_default();
     if !w.runtimecode.is_empty() {
         info.runtime_bytecode = Some(Bytes::from(w.runtimecode));
     }
@@ -446,7 +473,10 @@ fn permission_to_proto(
         keys: p
             .keys
             .into_iter()
-            .map(|k| proto::Key { address: addr_bytes(k.address), weight: k.weight })
+            .map(|k| proto::Key {
+                address: addr_bytes(k.address),
+                weight: k.weight,
+            })
             .collect(),
     }
 }
@@ -456,8 +486,12 @@ pub fn account_permission_update_to_proto(
 ) -> proto::AccountPermissionUpdateContract {
     use proto::permission::PermissionType;
 
-    let owner = p.owner.map(|perm| permission_to_proto(perm, PermissionType::Owner));
-    let witness = p.witness.map(|perm| permission_to_proto(perm, PermissionType::Witness));
+    let owner = p
+        .owner
+        .map(|perm| permission_to_proto(perm, PermissionType::Owner));
+    let witness = p
+        .witness
+        .map(|perm| permission_to_proto(perm, PermissionType::Witness));
     let actives = p
         .actives
         .into_iter()
@@ -543,7 +577,9 @@ pub fn participate_asset_issue_to_proto(
 }
 
 pub fn unfreeze_asset_to_proto(p: UnfreezeAssetContract) -> proto::UnfreezeAssetContract {
-    proto::UnfreezeAssetContract { owner_address: addr_bytes(p.owner_address) }
+    proto::UnfreezeAssetContract {
+        owner_address: addr_bytes(p.owner_address),
+    }
 }
 
 pub fn update_asset_to_proto(p: UpdateAssetContract) -> proto::UpdateAssetContract {
@@ -610,8 +646,16 @@ pub fn delegated_resource_index_from_proto(
 ) -> Result<DelegatedResourceIndex, ResponseError> {
     Ok(DelegatedResourceIndex {
         account: addr(idx.account)?,
-        from_accounts: idx.from_accounts.into_iter().filter_map(|b| addr(b).ok()).collect(),
-        to_accounts: idx.to_accounts.into_iter().filter_map(|b| addr(b).ok()).collect(),
+        from_accounts: idx
+            .from_accounts
+            .into_iter()
+            .filter_map(|b| addr(b).ok())
+            .collect(),
+        to_accounts: idx
+            .to_accounts
+            .into_iter()
+            .filter_map(|b| addr(b).ok())
+            .collect(),
     })
 }
 
@@ -643,7 +687,11 @@ pub fn proposal_from_proto(p: proto::Proposal) -> ProposalInfo {
     } else {
         Address::from_slice(&p.proposer_address).ok()
     };
-    let approvals = p.approvals.into_iter().filter_map(|b| Address::from_slice(&b).ok()).collect();
+    let approvals = p
+        .approvals
+        .into_iter()
+        .filter_map(|b| Address::from_slice(&b).ok())
+        .collect();
     ProposalInfo {
         proposal_id: p.proposal_id,
         proposer_address,
@@ -838,9 +886,18 @@ pub fn sign_weight_from_proto(
 
     let required_weight = w.permission.as_ref().map(|p| p.threshold).unwrap_or(0);
 
-    let result = w.result.as_ref().map(|r| r.message.clone()).unwrap_or_default();
+    let result = w
+        .result
+        .as_ref()
+        .map(|r| r.message.clone())
+        .unwrap_or_default();
 
-    Ok(SignWeight { approved_list, current_weight: w.current_weight, required_weight, result })
+    Ok(SignWeight {
+        approved_list,
+        current_weight: w.current_weight,
+        required_weight,
+        result,
+    })
 }
 
 pub fn node_info_from_proto(info: proto::NodeInfo) -> NodeInfo {
@@ -936,11 +993,58 @@ mod tests {
     }
 
     #[test]
+    fn account_lookup_binds_the_response_to_the_requested_address() {
+        let queried = Address::from_evm_bytes([1; 20]);
+        let other = Address::from_evm_bytes([2; 20]);
+        let account = |address: Address| proto::Account {
+            address: address.as_bytes().to_vec(),
+            balance: 7,
+            ..Default::default()
+        };
+
+        assert!(matches!(
+            account_from_proto(account(other), queried),
+            Err(ResponseError::Malformed(_))
+        ));
+
+        let matched = account_from_proto(account(queried), queried).unwrap();
+        assert_eq!(matched.address, queried);
+        assert!(matched.is_activated);
+        assert_eq!(matched.balance.as_sun(), 7);
+    }
+
+    #[test]
+    fn receipt_lookup_binds_the_response_to_the_requested_id() {
+        let requested = TxId::from([1; 32]);
+        let receipt = |id: Vec<u8>| proto::TransactionInfo {
+            id,
+            ..Default::default()
+        };
+
+        assert!(matches!(
+            transaction_info_lookup(receipt(vec![2; 32]), requested),
+            Err(ResponseError::Malformed(_))
+        ));
+        let matched = transaction_info_lookup(receipt(vec![1; 32]), requested)
+            .unwrap()
+            .unwrap();
+        assert_eq!(matched.tx_id, requested);
+        assert!(
+            transaction_info_lookup(proto::TransactionInfo::default(), requested)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn receipt_failure_overrides_default_top_level_result() {
         let info = proto::TransactionInfo {
             id: vec![7; 32],
             result: 0,
-            receipt: Some(proto::ResourceReceipt { result: 2, ..Default::default() }),
+            receipt: Some(proto::ResourceReceipt {
+                result: 2,
+                ..Default::default()
+            }),
             ..Default::default()
         };
 
@@ -1015,8 +1119,14 @@ mod tests {
         let decoded = transaction_info_from_proto(info).unwrap().unwrap();
 
         assert_eq!(decoded.fee, Trx::from_sun_unchecked(1_500));
-        assert_eq!(decoded.energy_usage_total, 100, "the flat field stays the total");
-        assert_eq!(decoded.energy_usage_total, decoded.receipt.energy_usage_total);
+        assert_eq!(
+            decoded.energy_usage_total, 100,
+            "the flat field stays the total"
+        );
+        assert_eq!(
+            decoded.energy_usage_total,
+            decoded.receipt.energy_usage_total
+        );
         assert_eq!(decoded.receipt.energy_usage, 20);
         assert_eq!(decoded.receipt.origin_energy_usage, 70);
         assert_eq!(decoded.receipt.energy_fee, Trx::from_sun_unchecked(10));
@@ -1063,7 +1173,10 @@ mod tests {
         assert!(internal.rejected);
         assert_eq!(internal.call_values.len(), 2);
         assert_eq!(internal.call_values[0].amount, 100);
-        assert!(internal.call_values[0].token_id.is_empty(), "empty token id means TRX");
+        assert!(
+            internal.call_values[0].token_id.is_empty(),
+            "empty token id means TRX"
+        );
         assert_eq!(internal.call_values[1].token_id, "1000001");
     }
 
@@ -1078,7 +1191,10 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(matches!(transaction_info_from_proto(info), Err(ResponseError::Malformed(_))));
+        assert!(matches!(
+            transaction_info_from_proto(info),
+            Err(ResponseError::Malformed(_))
+        ));
     }
 
     #[test]
@@ -1103,14 +1219,24 @@ mod tests {
 
     #[test]
     fn an_empty_transaction_message_means_the_node_has_no_such_transaction() {
-        assert!(signed_tx_lookup(proto::Transaction::default(), &[]).unwrap().is_none());
+        assert!(
+            signed_tx_lookup(proto::Transaction::default(), &[])
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn a_transaction_with_signatures_but_no_raw_data_is_broken_not_missing() {
-        let tx = proto::Transaction { signature: vec![vec![7; 65].into()], ..Default::default() };
+        let tx = proto::Transaction {
+            signature: vec![vec![7; 65].into()],
+            ..Default::default()
+        };
 
-        assert!(matches!(signed_tx_lookup(tx, &[]), Err(ResponseError::Malformed(_))));
+        assert!(matches!(
+            signed_tx_lookup(tx, &[]),
+            Err(ResponseError::Malformed(_))
+        ));
     }
 
     #[test]
@@ -1122,9 +1248,15 @@ mod tests {
             }),
             ..Default::default()
         };
-        let actual = RawTransaction::from_node_encoded(tx.encode_to_vec(), &[]).unwrap().tx_id();
+        let actual = RawTransaction::from_node_encoded(tx.encode_to_vec(), &[])
+            .unwrap()
+            .tx_id();
 
-        assert!(signed_tx_lookup(tx.clone(), actual.as_slice()).unwrap().is_some());
+        assert!(
+            signed_tx_lookup(tx.clone(), actual.as_slice())
+                .unwrap()
+                .is_some()
+        );
         assert!(matches!(
             signed_tx_lookup(tx, &[7; 32]),
             Err(ResponseError::Malformed(message)) if message.contains("txid")
@@ -1134,13 +1266,22 @@ mod tests {
     #[test]
     fn check_return_accepts_none_and_success() {
         assert!(check_return(None).is_ok());
-        assert!(check_return(Some(proto::Return { result: true, ..Default::default() })).is_ok());
+        assert!(
+            check_return(Some(proto::Return {
+                result: true,
+                ..Default::default()
+            }))
+            .is_ok()
+        );
     }
 
     #[test]
     fn check_return_maps_failure_to_node_error() {
-        let ret =
-            proto::Return { result: false, message: b"bad sig".to_vec(), ..Default::default() };
+        let ret = proto::Return {
+            result: false,
+            message: b"bad sig".to_vec(),
+            ..Default::default()
+        };
         match check_return(Some(ret)) {
             Err(ResponseError::NodeError(msg)) => assert_eq!(msg, "bad sig"),
             other => panic!("expected NodeError, got {other:?}"),
@@ -1158,14 +1299,20 @@ mod tests {
     #[test]
     fn opt_addr_handles_empty_valid_and_malformed() {
         assert_eq!(opt_addr(Vec::new()), None);
-        assert_eq!(opt_addr(tron_addr(0x11).as_bytes().to_vec()), Some(tron_addr(0x11)));
+        assert_eq!(
+            opt_addr(tron_addr(0x11).as_bytes().to_vec()),
+            Some(tron_addr(0x11))
+        );
         assert_eq!(opt_addr(vec![0x99; 21]), None);
         assert_eq!(opt_addr(vec![0x41; 5]), None);
     }
 
     #[test]
     fn log_addr_accepts_both_evm_and_tron_layouts() {
-        assert_eq!(log_addr(vec![7; 20]).unwrap(), Address::from_evm_bytes([7; 20]));
+        assert_eq!(
+            log_addr(vec![7; 20]).unwrap(),
+            Address::from_evm_bytes([7; 20])
+        );
         let a = tron_addr(0x22);
         assert_eq!(log_addr(a.as_bytes().to_vec()).unwrap(), a);
         assert!(log_addr(vec![1, 2, 3]).is_err());
@@ -1189,8 +1336,14 @@ mod tests {
             account_name: b"alice".to_vec(),
             asset_v2: [("1000001".to_string(), 42i64)].into_iter().collect(),
             frozen_v2: vec![
-                proto::account::FreezeV2 { r#type: 1, amount: 100 },
-                proto::account::FreezeV2 { r#type: 99, amount: 7 },
+                proto::account::FreezeV2 {
+                    r#type: 1,
+                    amount: 100,
+                },
+                proto::account::FreezeV2 {
+                    r#type: 99,
+                    amount: 7,
+                },
             ],
             unfrozen_v2: vec![proto::account::UnFreezeV2 {
                 r#type: 0,
@@ -1198,20 +1351,29 @@ mod tests {
                 unfreeze_expire_time: 999,
             }],
             votes: vec![
-                proto::Vote { vote_address: voter.as_bytes().to_vec(), vote_count: 7 },
-                proto::Vote { vote_address: vec![1, 2, 3], vote_count: 9 },
+                proto::Vote {
+                    vote_address: voter.as_bytes().to_vec(),
+                    vote_count: 7,
+                },
+                proto::Vote {
+                    vote_address: vec![1, 2, 3],
+                    vote_count: 9,
+                },
             ],
             ..Default::default()
         };
 
-        let decoded = account_from_proto(account, tron_addr(0x01)).unwrap();
+        let decoded = account_from_proto(account, addr).unwrap();
         assert!(decoded.is_activated);
         assert_eq!(decoded.address, addr);
         assert_eq!(decoded.balance, Trx::from_sun_unchecked(5_000));
         assert_eq!(decoded.name, "alice");
         assert_eq!(decoded.trc10_balances.get("1000001"), Some(&42));
         assert_eq!(decoded.frozen_v2.len(), 1);
-        assert_eq!(decoded.frozen_v2[0].resource, tron_primitives::ResourceCode::Energy);
+        assert_eq!(
+            decoded.frozen_v2[0].resource,
+            tron_primitives::ResourceCode::Energy
+        );
         assert_eq!(decoded.frozen_v2[0].amount, Trx::from_sun_unchecked(100));
         assert_eq!(decoded.unfrozen_v2.len(), 1);
         assert_eq!(decoded.unfrozen_v2[0].expire_time_ms, 999);
@@ -1242,7 +1404,11 @@ mod tests {
 
     #[test]
     fn transaction_info_returns_none_for_unindexed_tx() {
-        assert!(transaction_info_from_proto(proto::TransactionInfo::default()).unwrap().is_none());
+        assert!(
+            transaction_info_from_proto(proto::TransactionInfo::default())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -1260,7 +1426,10 @@ mod tests {
             let info = proto::TransactionInfo {
                 id: vec![1; 32],
                 result: 0,
-                receipt: Some(proto::ResourceReceipt { result: code, ..Default::default() }),
+                receipt: Some(proto::ResourceReceipt {
+                    result: code,
+                    ..Default::default()
+                }),
                 ..Default::default()
             };
             let decoded = transaction_info_from_proto(info).unwrap().unwrap();
@@ -1271,8 +1440,17 @@ mod tests {
 
     #[test]
     fn transaction_info_empty_res_message_is_none() {
-        let info = proto::TransactionInfo { id: vec![1; 32], ..Default::default() };
-        assert_eq!(transaction_info_from_proto(info).unwrap().unwrap().revert_reason, None);
+        let info = proto::TransactionInfo {
+            id: vec![1; 32],
+            ..Default::default()
+        };
+        assert_eq!(
+            transaction_info_from_proto(info)
+                .unwrap()
+                .unwrap()
+                .revert_reason,
+            None
+        );
     }
 
     #[test]
@@ -1293,10 +1471,16 @@ mod tests {
     fn constant_result_success_return_has_no_revert() {
         let ext = proto::TransactionExtention {
             constant_result: vec![vec![9].into()],
-            result: Some(proto::Return { result: true, ..Default::default() }),
+            result: Some(proto::Return {
+                result: true,
+                ..Default::default()
+            }),
             ..Default::default()
         };
-        assert_eq!(constant_result_from_extention(ext).unwrap().revert_reason, None);
+        assert_eq!(
+            constant_result_from_extention(ext).unwrap().revert_reason,
+            None
+        );
     }
 
     #[test]
@@ -1389,7 +1573,11 @@ mod tests {
 
     #[test]
     fn asset_info_returns_none_without_id() {
-        assert!(asset_info_from_proto(proto::AssetIssueContract::default()).unwrap().is_none());
+        assert!(
+            asset_info_from_proto(proto::AssetIssueContract::default())
+                .unwrap()
+                .is_none()
+        );
         let a = proto::AssetIssueContract {
             id: "1000001".into(),
             name: b"BitTorrent".to_vec(),
@@ -1436,7 +1624,11 @@ mod tests {
                 state: code,
                 ..Default::default()
             };
-            assert_eq!(market_order_from_proto(o).unwrap().state, expected, "code {code}");
+            assert_eq!(
+                market_order_from_proto(o).unwrap().state,
+                expected,
+                "code {code}"
+            );
         }
     }
 
@@ -1467,7 +1659,10 @@ mod tests {
         assert_eq!(info.first_token_id, "_");
         assert_eq!(info.second_token_balance, 2_000);
 
-        let bad = proto::Exchange { creator_address: vec![], ..Default::default() };
+        let bad = proto::Exchange {
+            creator_address: vec![],
+            ..Default::default()
+        };
         assert!(exchange_info_from_proto(bad).is_err());
     }
 
@@ -1513,14 +1708,20 @@ mod tests {
             id,
             permission_name: format!("p{id}"),
             threshold: 1,
-            keys: vec![PermissionKey { address: tron_addr(0xf1), weight: 1 }],
+            keys: vec![PermissionKey {
+                address: tron_addr(0xf1),
+                weight: 1,
+            }],
             operations: OperationSet::try_from(operations).unwrap(),
         };
         let contract = AccountPermissionUpdateContract {
             owner_address: tron_addr(0xf0),
             owner: Some(perm(0, &[])),
             witness: Some(perm(1, &[])),
-            actives: vec![perm(2, &[ContractKind::Transfer, ContractKind::TriggerSmartContract])],
+            actives: vec![perm(
+                2,
+                &[ContractKind::Transfer, ContractKind::TriggerSmartContract],
+            )],
         };
 
         let out = account_permission_update_to_proto(contract);
@@ -1547,7 +1748,10 @@ mod tests {
             id,
             permission_name: format!("p{id}"),
             threshold: 1,
-            keys: vec![proto::Key { address: tron_addr(0xf1).as_bytes().to_vec(), weight: 1 }],
+            keys: vec![proto::Key {
+                address: tron_addr(0xf1).as_bytes().to_vec(),
+                weight: 1,
+            }],
             operations,
             ..Default::default()
         };
@@ -1568,8 +1772,11 @@ mod tests {
                 ContractKind::Unknown(200),
             ]
         );
-        let permissions =
-            AccountPermissions { owner: Some(owner), witness: None, actives: vec![active] };
+        let permissions = AccountPermissions {
+            owner: Some(owner),
+            witness: None,
+            actives: vec![active],
+        };
         assert!(permissions.allows(0, ContractKind::AccountPermissionUpdate));
         assert!(permissions.allows(2, ContractKind::Transfer));
         assert!(!permissions.allows(2, ContractKind::TriggerSmartContract));
@@ -1579,12 +1786,18 @@ mod tests {
     fn vote_witness_to_proto_maps_votes() {
         let p = VoteWitnessContract {
             owner_address: tron_addr(0x12),
-            votes: vec![crate::types::SrVote { vote_address: tron_addr(0x13), vote_count: 99 }],
+            votes: vec![crate::types::SrVote {
+                vote_address: tron_addr(0x13),
+                vote_count: 99,
+            }],
         };
         let out = vote_witness_to_proto(p);
         assert_eq!(out.owner_address, tron_addr(0x12).as_bytes().to_vec());
         assert_eq!(out.votes.len(), 1);
-        assert_eq!(out.votes[0].vote_address, tron_addr(0x13).as_bytes().to_vec());
+        assert_eq!(
+            out.votes[0].vote_address,
+            tron_addr(0x13).as_bytes().to_vec()
+        );
         assert_eq!(out.votes[0].vote_count, 99);
         assert!(!out.support);
     }
@@ -1602,13 +1815,20 @@ mod tests {
         };
         let info = smart_contract_info_from_wrapper(wrapper);
         assert_eq!(info.name, "Token");
-        assert_eq!(info.runtime_bytecode.as_ref().map(|b| b.as_ref()), Some(&[0x60, 0x00][..]));
+        assert_eq!(
+            info.runtime_bytecode.as_ref().map(|b| b.as_ref()),
+            Some(&[0x60, 0x00][..])
+        );
         let empty = proto::SmartContractDataWrapper {
             smart_contract: Some(proto::SmartContract::default()),
             runtimecode: Vec::<u8>::new().into(),
             ..Default::default()
         };
-        assert!(smart_contract_info_from_wrapper(empty).runtime_bytecode.is_none());
+        assert!(
+            smart_contract_info_from_wrapper(empty)
+                .runtime_bytecode
+                .is_none()
+        );
     }
 
     #[test]
@@ -1625,7 +1845,7 @@ mod tests {
         };
         let raw = raw_from_plain(tx).unwrap();
         assert_ne!(raw.tx_id().as_slice(), &[0u8; 32]);
-        assert_eq!((raw.expiration, raw.timestamp), (10, 20));
+        assert_eq!((raw.expiration(), raw.timestamp()), (10, 20));
     }
     const USDT_MAINNET: &str = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
     fn fresh_unused_address() -> Address {
@@ -1644,26 +1864,38 @@ mod tests {
     #[test]
     fn replay_tx_info_success() {
         use prost::Message as _;
-        let Some(bytes) = fixture("tx_info_success.bin") else { return };
+        let Some(bytes) = fixture("tx_info_success.bin") else {
+            return;
+        };
         let info = proto::TransactionInfo::decode(&bytes[..]).unwrap();
         let decoded = transaction_info_from_proto(info).unwrap().unwrap();
-        assert!(decoded.is_success(), "captured success tx should decode as Success");
+        assert!(
+            decoded.is_success(),
+            "captured success tx should decode as Success"
+        );
         assert_ne!(decoded.tx_id, TxId::from([0u8; 32]));
     }
 
     #[test]
     fn replay_tx_info_reverted() {
         use prost::Message as _;
-        let Some(bytes) = fixture("tx_info_reverted.bin") else { return };
+        let Some(bytes) = fixture("tx_info_reverted.bin") else {
+            return;
+        };
         let info = proto::TransactionInfo::decode(&bytes[..]).unwrap();
         let decoded = transaction_info_from_proto(info).unwrap().unwrap();
-        assert!(!decoded.is_success(), "captured reverted tx should decode as Failed");
+        assert!(
+            !decoded.is_success(),
+            "captured reverted tx should decode as Failed"
+        );
     }
 
     #[test]
     fn replay_account_activated() {
         use prost::Message as _;
-        let Some(bytes) = fixture("account_activated.bin") else { return };
+        let Some(bytes) = fixture("account_activated.bin") else {
+            return;
+        };
         let queried = Address::from_base58(USDT_MAINNET).unwrap();
         let account = proto::Account::decode(&bytes[..]).unwrap();
         let decoded = account_from_proto(account, queried).unwrap();
@@ -1674,7 +1906,9 @@ mod tests {
     #[test]
     fn replay_account_never_activated() {
         use prost::Message as _;
-        let Some(bytes) = fixture("account_never_activated.bin") else { return };
+        let Some(bytes) = fixture("account_never_activated.bin") else {
+            return;
+        };
         let queried = fresh_unused_address();
         let account = proto::Account::decode(&bytes[..]).unwrap();
         let decoded = account_from_proto(account, queried).unwrap();
@@ -1685,7 +1919,9 @@ mod tests {
     #[test]
     fn replay_constant_call_balanceof() {
         use prost::Message as _;
-        let Some(bytes) = fixture("constant_call_balanceof.bin") else { return };
+        let Some(bytes) = fixture("constant_call_balanceof.bin") else {
+            return;
+        };
         let ext = proto::TransactionExtention::decode(&bytes[..]).unwrap();
         let result = constant_result_from_extention(ext).unwrap();
         assert_eq!(result.output.len(), 32);

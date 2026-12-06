@@ -8,7 +8,10 @@ use crate::{
     ResponseError,
     types::{
         BlockInfo,
-        contract::{ContractKind, ContractType, OwnerField},
+        contract::{
+            ContractKind, ContractType, CreateAccountContract, OwnerField, TransferAssetContract,
+            TransferContract, TriggerSmartContract,
+        },
     },
 };
 
@@ -87,9 +90,10 @@ impl TransactionRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawTransaction {
     /// Expiration timestamp (unix ms).
-    pub expiration: i64,
+    expiration: i64,
     /// Creation timestamp (unix ms).
-    pub timestamp: i64,
+    timestamp: i64,
+    has_execution_results: bool,
     /// `sha256(prost_encode(Transaction.raw))` — the exact bytes to sign.
     ///
     /// Private, and derived rather than assigned: see [`Self::from_node_encoded`].
@@ -124,14 +128,37 @@ impl RawTransaction {
     ///
     /// The raw data must round-trip exactly to preserve its transaction id.
     pub fn decode(encoded: impl Into<Bytes>) -> Result<Self, ResponseError> {
-        let decoded = Self::from_encoded(encoded.into(), &[])?;
+        Self::decode_unsigned(encoded.into(), &[])
+    }
+
+    /// Decode a node's unsigned `raw_data_hex` and verify its claimed transaction id.
+    ///
+    /// Accepts an optional `0x` prefix. The encoded data must contain a contract
+    /// and round-trip byte for byte so the same bytes can be signed and broadcast.
+    pub fn from_raw_data_hex(
+        raw_data_hex: &str,
+        claimed_tx_id: TxId,
+    ) -> Result<Self, ResponseError> {
+        let hex = raw_data_hex.strip_prefix("0x").unwrap_or(raw_data_hex);
+        let data = hex::decode(hex)
+            .map_err(|error| ResponseError::Malformed(format!("invalid raw_data_hex: {error}")))?;
+        let mut encoded = Vec::with_capacity(raw_data_field_size(data.len()) as usize);
+        encoded.push(0x0a); // Transaction.raw_data, field 1 (length-delimited).
+        prost::encode_length_delimiter(data.len(), &mut encoded)
+            .expect("a Vec can hold the protobuf length delimiter");
+        encoded.extend_from_slice(&data);
+        Self::decode_unsigned(encoded.into(), claimed_tx_id.as_slice())
+    }
+
+    fn decode_unsigned(encoded: Bytes, claimed_tx_id: &[u8]) -> Result<Self, ResponseError> {
+        let decoded = Self::from_encoded(encoded, claimed_tx_id)?;
 
         if !decoded.signatures.is_empty() {
             return Err(ResponseError::Malformed(
                 "raw transaction carries signatures; use SignedTransaction::decode".into(),
             ));
         }
-        if decoded.has_results {
+        if decoded.raw.has_execution_results() {
             return Err(ResponseError::Malformed(
                 "raw transaction carries execution results; use SignedTransaction::decode".into(),
             ));
@@ -190,11 +217,16 @@ impl RawTransaction {
         let raw = Self {
             expiration,
             timestamp,
+            has_execution_results: has_results,
             tx_id: TxId::from(tx_id_bytes),
             raw_proto: proto_tx.encode_to_vec().into(),
         };
 
-        Ok(DecodedTransaction { raw, signatures, has_results, has_contract })
+        Ok(DecodedTransaction {
+            raw,
+            signatures,
+            has_contract,
+        })
     }
 
     /// The transaction id — `sha256` of the encoded `Transaction.raw`.
@@ -202,17 +234,37 @@ impl RawTransaction {
         self.tx_id
     }
 
-    /// Returns the encoded protobuf transaction without signatures.
-    #[doc(hidden)]
+    /// Expiration encoded in the transaction, in Unix milliseconds.
+    pub const fn expiration(&self) -> i64 {
+        self.expiration
+    }
+
+    /// Creation time encoded in the transaction, in Unix milliseconds.
+    pub const fn timestamp(&self) -> i64 {
+        self.timestamp
+    }
+
+    /// Whether the transaction carries recorded execution results.
+    pub const fn has_execution_results(&self) -> bool {
+        self.has_execution_results
+    }
+
+    /// Returns the protobuf transaction envelope without signatures.
+    /// Historical transactions retain their recorded execution results.
     pub fn encoded(&self) -> &[u8] {
         self.raw_proto.as_ref()
+    }
+
+    /// Return the exact inner protobuf bytes hashed to obtain the transaction id.
+    pub fn raw_data_bytes(&self) -> Result<&[u8], ResponseError> {
+        extract_raw_data(self.encoded())
     }
 
     /// Estimate bandwidth with the given number of signatures to be broadcast.
     ///
     /// Recorded execution results are excluded from the wire size.
     pub fn estimate_bandwidth(&self, signature_count: u64) -> Result<u64, ResponseError> {
-        let raw_len = extract_raw_data(self.encoded())?.len();
+        let raw_len = self.raw_data_bytes()?.len();
         bandwidth_size(raw_data_field_size(raw_len), signature_count)
             .ok_or_else(|| ResponseError::Malformed("bandwidth estimate overflows u64".into()))
     }
@@ -245,9 +297,10 @@ impl RawTransaction {
     /// modified, and re-encoded; the `tx_id` (`sha256` of the new raw bytes) is
     /// recomputed so that the signature covers the updated payload.
     ///
-    /// Checking that the node built the contract that was asked for is the job of
-    /// the transport that understands the response, not of this method.
-    #[doc(hidden)]
+    /// The request's contract is not applied. Validate the node-built contract
+    /// against the request before applying these overrides. Sign the updated
+    /// transaction after calling this method. Historical transactions with
+    /// execution results cannot be modified.
     pub fn apply_request_fields(
         &mut self,
         request: &TransactionRequest,
@@ -266,6 +319,11 @@ impl RawTransaction {
             return Ok(());
         }
 
+        if self.has_execution_results() {
+            return Err(ResponseError::Malformed(
+                "cannot modify a transaction that has execution results".into(),
+            ));
+        }
         let mut tx = crate::proto::Transaction::decode(self.raw_proto.as_ref())?;
 
         if let Some(ref mut raw_data) = tx.raw_data {
@@ -303,7 +361,9 @@ impl RawTransaction {
             let new_tx_id_bytes: [u8; 32] = Sha256::digest(raw_data.encode_to_vec()).into();
             self.tx_id = TxId::from(new_tx_id_bytes);
         } else {
-            return Err(ResponseError::Malformed("missing raw_data in Transaction".into()));
+            return Err(ResponseError::Malformed(
+                "missing raw_data in Transaction".into(),
+            ));
         }
 
         self.raw_proto = tx.encode_to_vec().into();
@@ -356,14 +416,18 @@ fn read_varint(encoded: &[u8], cursor: &mut usize) -> Result<u64, ResponseError>
             .ok_or_else(|| ResponseError::Malformed("truncated protobuf varint".into()))?;
         *cursor += 1;
         if shift == 63 && byte > 1 {
-            return Err(ResponseError::Malformed("protobuf varint overflows u64".into()));
+            return Err(ResponseError::Malformed(
+                "protobuf varint overflows u64".into(),
+            ));
         }
         value |= u64::from(byte & 0x7f) << shift;
         if byte & 0x80 == 0 {
             return Ok(value);
         }
     }
-    Err(ResponseError::Malformed("protobuf varint is too long".into()))
+    Err(ResponseError::Malformed(
+        "protobuf varint is too long".into(),
+    ))
 }
 
 fn skip(encoded: &[u8], cursor: &mut usize, len: usize) -> Result<(), ResponseError> {
@@ -395,6 +459,87 @@ pub struct TransactionContractDetails {
     pub kind: ContractKind,
     /// The account the operation acts for, if known.
     pub owner: Option<Address>,
+    parameter: Option<Bytes>,
+}
+
+impl TransactionContractDetails {
+    /// Decode the typed parameters of a TRX transfer, TRC-10 transfer, account
+    /// creation, or smart contract call. Other operations return `Ok(None)`.
+    ///
+    /// A missing or malformed payload for a supported operation returns an error.
+    pub fn decode_operation(&self) -> Result<Option<ContractType>, ResponseError> {
+        use crate::proto;
+        use prost::Message as _;
+
+        if !matches!(
+            self.kind,
+            ContractKind::Transfer
+                | ContractKind::TransferAsset
+                | ContractKind::CreateAccount
+                | ContractKind::TriggerSmartContract
+        ) {
+            return Ok(None);
+        }
+
+        let parameter = self
+            .parameter
+            .as_ref()
+            .map(AsRef::<[u8]>::as_ref)
+            .ok_or_else(|| ResponseError::Malformed("missing contract parameter".into()))?;
+        let owner_address = self
+            .owner
+            .ok_or_else(|| ResponseError::Malformed("missing contract owner address".into()))?;
+        let address = |value: &[u8]| {
+            Address::from_slice(value)
+                .map_err(|error| ResponseError::Malformed(format!("bad contract address: {error}")))
+        };
+        let amount = |sun| {
+            Trx::from_sun(sun)
+                .map_err(|error| ResponseError::Malformed(format!("bad contract amount: {error}")))
+        };
+
+        let operation = match self.kind {
+            ContractKind::Transfer => {
+                let value = proto::TransferContract::decode(parameter)?;
+                ContractType::Transfer(TransferContract {
+                    owner_address,
+                    to_address: address(&value.to_address)?,
+                    amount: amount(value.amount)?,
+                })
+            }
+            ContractKind::TransferAsset => {
+                let value = proto::TransferAssetContract::decode(parameter)?;
+                ContractType::TransferAsset(TransferAssetContract {
+                    owner_address,
+                    to_address: address(&value.to_address)?,
+                    token_id: String::from_utf8(value.asset_name).map_err(|error| {
+                        ResponseError::Malformed(format!("bad TRC-10 token id: {error}"))
+                    })?,
+                    amount: value.amount,
+                })
+            }
+            ContractKind::CreateAccount => {
+                let value = proto::AccountCreateContract::decode(parameter)?;
+                ContractType::CreateAccount(CreateAccountContract {
+                    owner_address,
+                    account_address: address(&value.account_address)?,
+                })
+            }
+            ContractKind::TriggerSmartContract => {
+                let value = proto::TriggerSmartContract::decode(parameter)?;
+                ContractType::TriggerSmartContract(TriggerSmartContract {
+                    owner_address,
+                    contract_address: address(&value.contract_address)?,
+                    data: value.data.into(),
+                    call_value: amount(value.call_value)?,
+                    call_token_value: amount(value.call_token_value)?,
+                    token_id: value.token_id,
+                })
+            }
+            _ => unreachable!("operation kind was checked above"),
+        };
+        Ok(Some(operation))
+    }
 }
 
 /// A signed transaction ready to broadcast.
@@ -412,16 +557,36 @@ impl SignedTransaction {
         claimed_tx_id: &[u8],
     ) -> Result<Self, ResponseError> {
         let decoded = RawTransaction::from_encoded(encoded.into(), claimed_tx_id)?;
-        Ok(Self { raw: decoded.raw, signatures: decoded.signatures })
+        Ok(Self {
+            raw: decoded.raw,
+            signatures: decoded.signatures,
+        })
     }
 
     /// Decodes a signed protobuf transaction.
     pub fn decode(encoded: impl Into<Bytes>) -> Result<Self, ResponseError> {
-        let decoded = RawTransaction::from_encoded(encoded.into(), &[])?;
+        Self::decode_checked(encoded.into(), &[])
+    }
+
+    /// Decode a signed protobuf transaction and verify the expected transaction id.
+    pub fn decode_with_tx_id(
+        encoded: impl Into<Bytes>,
+        expected_tx_id: TxId,
+    ) -> Result<Self, ResponseError> {
+        Self::decode_checked(encoded.into(), expected_tx_id.as_slice())
+    }
+
+    fn decode_checked(encoded: Bytes, claimed_tx_id: &[u8]) -> Result<Self, ResponseError> {
+        let decoded = RawTransaction::from_encoded(encoded, claimed_tx_id)?;
         if !decoded.has_contract {
-            return Err(ResponseError::Malformed("transaction has no contract".into()));
+            return Err(ResponseError::Malformed(
+                "transaction has no contract".into(),
+            ));
         }
-        Ok(Self { raw: decoded.raw, signatures: decoded.signatures })
+        Ok(Self {
+            raw: decoded.raw,
+            signatures: decoded.signatures,
+        })
     }
 
     /// Builds the protobuf transaction.
@@ -430,8 +595,11 @@ impl SignedTransaction {
         use prost::Message as _;
 
         let mut tx = crate::proto::Transaction::decode(self.raw.raw_proto.as_ref())?;
-        tx.signature
-            .extend(self.signatures.iter().map(|signature| signature.to_bytes().to_vec().into()));
+        tx.signature.extend(
+            self.signatures
+                .iter()
+                .map(|signature| signature.to_bytes().to_vec().into()),
+        );
         Ok(tx)
     }
 
@@ -464,7 +632,6 @@ impl SignedTransaction {
 struct DecodedTransaction {
     raw: RawTransaction,
     signatures: Vec<RecoverableSignature>,
-    has_results: bool,
     has_contract: bool,
 }
 
@@ -487,7 +654,7 @@ fn contract_details(
 
     let kind = ContractKind::from(contract.r#type);
 
-    let owner_bytes = match (kind.owner_field(), contract.parameter) {
+    let owner_bytes = match (kind.owner_field(), contract.parameter.as_ref()) {
         (Some(OwnerField::First), Some(any)) => {
             OwnerAtField1::decode(any.value.as_ref())?.owner_address
         }
@@ -506,7 +673,11 @@ fn contract_details(
             })?)
         };
 
-    Ok(TransactionContractDetails { kind, owner })
+    Ok(TransactionContractDetails {
+        kind,
+        owner,
+        parameter: contract.parameter.map(|parameter| parameter.value.into()),
+    })
 }
 
 /// Estimate the bandwidth for a transaction using the node's `raw_data_hex`.
@@ -532,7 +703,9 @@ fn raw_data_field_size(raw_len: usize) -> u64 {
 }
 
 fn bandwidth_size(raw_field_size: u64, signature_count: u64) -> Option<u64> {
-    raw_field_size.checked_add(signature_count.checked_mul(67)?)?.checked_add(MAX_RESULT_SIZE_IN_TX)
+    raw_field_size
+        .checked_add(signature_count.checked_mul(67)?)?
+        .checked_add(MAX_RESULT_SIZE_IN_TX)
 }
 
 /// Bytes reserved by java-tron for transaction results.
@@ -570,8 +743,11 @@ mod tests {
         let raw_data =
             crate::proto::transaction::Raw::decode(hex::decode(raw_data).unwrap().as_slice())
                 .unwrap();
-        let encoded = crate::proto::Transaction { raw_data: Some(raw_data), ..Default::default() }
-            .encode_to_vec();
+        let encoded = crate::proto::Transaction {
+            raw_data: Some(raw_data),
+            ..Default::default()
+        }
+        .encode_to_vec();
 
         SignedTransaction {
             raw: RawTransaction::from_node_encoded(encoded, &[]).unwrap(),
@@ -583,13 +759,17 @@ mod tests {
 
     #[test]
     fn bandwidth_charged_is_the_wire_size_plus_the_result_allowance() {
-        for (raw_data, signature, charged) in
-            [(RAW_DATA_A, SIGNATURE_A, 265), (RAW_DATA_B, SIGNATURE_B, 274)]
-        {
+        for (raw_data, signature, charged) in [
+            (RAW_DATA_A, SIGNATURE_A, 265),
+            (RAW_DATA_B, SIGNATURE_B, 274),
+        ] {
             let tx = signed(raw_data, signature);
 
             assert_eq!(tx.estimate_bandwidth(), charged);
-            assert_eq!(estimate_bandwidth_from_raw_data_hex(raw_data, 1).unwrap(), charged);
+            assert_eq!(
+                estimate_bandwidth_from_raw_data_hex(raw_data, 1).unwrap(),
+                charged
+            );
         }
     }
 
@@ -604,8 +784,14 @@ mod tests {
 
     #[test]
     fn bandwidth_from_hex_handles_varint_boundaries_and_multisig() {
-        assert_eq!(estimate_bandwidth_from_raw_data_hex(&"ab".repeat(127), 0).unwrap(), 193);
-        assert_eq!(estimate_bandwidth_from_raw_data_hex(&"ab".repeat(128), 2).unwrap(), 329);
+        assert_eq!(
+            estimate_bandwidth_from_raw_data_hex(&"ab".repeat(127), 0).unwrap(),
+            193
+        );
+        assert_eq!(
+            estimate_bandwidth_from_raw_data_hex(&"ab".repeat(128), 2).unwrap(),
+            329
+        );
         assert!(estimate_bandwidth_from_raw_data_hex("xyz", 1).is_err());
         assert!(estimate_bandwidth_from_raw_data_hex("ab", u64::MAX).is_err());
     }
@@ -627,8 +813,10 @@ mod tests {
     fn the_id_is_computed_from_the_bytes_that_will_be_broadcast() {
         let raw = RawTransaction::from_node_encoded(node_tx(9, 8), &[]).unwrap();
 
-        let raw_data =
-            crate::proto::Transaction::decode(raw.raw_proto.as_ref()).unwrap().raw_data.unwrap();
+        let raw_data = crate::proto::Transaction::decode(raw.raw_proto.as_ref())
+            .unwrap()
+            .raw_data
+            .unwrap();
         let expected: [u8; 32] = sha2::Sha256::digest(raw_data.encode_to_vec()).into();
 
         assert_eq!(raw.tx_id().as_slice(), expected);
@@ -640,8 +828,11 @@ mod tests {
         let raw_data =
             crate::proto::transaction::Raw::decode(hex::decode(RAW_DATA_A).unwrap().as_slice())
                 .unwrap();
-        let encoded = crate::proto::Transaction { raw_data: Some(raw_data), ..Default::default() }
-            .encode_to_vec();
+        let encoded = crate::proto::Transaction {
+            raw_data: Some(raw_data),
+            ..Default::default()
+        }
+        .encode_to_vec();
 
         let tx = RawTransaction::decode(encoded).unwrap();
 
@@ -676,7 +867,9 @@ mod tests {
     #[test]
     fn raw_decode_rejects_results_while_signed_decode_preserves_them() {
         let mut proto_tx = crate::proto::Transaction::decode(node_tx(9, 8).as_slice()).unwrap();
-        proto_tx.ret.push(crate::proto::transaction::Result::default());
+        proto_tx
+            .ret
+            .push(crate::proto::transaction::Result::default());
         let encoded = proto_tx.encode_to_vec();
 
         assert!(matches!(
@@ -756,7 +949,10 @@ mod tests {
         }
         .encode_to_vec();
 
-        RawTransaction::from_node_encoded(encoded, &[]).unwrap().details().unwrap()
+        RawTransaction::from_node_encoded(encoded, &[])
+            .unwrap()
+            .details()
+            .unwrap()
     }
 
     fn parameter(message: &impl prost::Message) -> crate::proto::transaction::Contract {
@@ -776,13 +972,18 @@ mod tests {
             to_address: hex::decode("4146d1e5d0c14d65bda777fa406a8c9f0fad17fe7f").unwrap(),
             amount: 1,
         };
-        let contract = crate::proto::transaction::Contract { r#type: 1, ..parameter(&owner) };
+        let contract = crate::proto::transaction::Contract {
+            r#type: 1,
+            ..parameter(&owner)
+        };
 
         let details = details_of(contract);
 
         assert_eq!(details.fee_limit, Trx::from_sun_unchecked(150_000_000));
         assert_eq!(details.memo.as_ref(), b"memo");
-        let [only] = details.contracts.as_slice() else { panic!("expected one contract") };
+        let [only] = details.contracts.as_slice() else {
+            panic!("expected one contract")
+        };
         assert_eq!(only.kind, ContractKind::Transfer);
         assert_eq!(
             only.owner.map(|a| a.to_hex()),
@@ -800,11 +1001,16 @@ mod tests {
             to_address: hex::decode("4146d1e5d0c14d65bda777fa406a8c9f0fad17fe7f").unwrap(),
             amount: 1,
         };
-        let contract = crate::proto::transaction::Contract { r#type: 2, ..parameter(&transfer) };
+        let contract = crate::proto::transaction::Contract {
+            r#type: 2,
+            ..parameter(&transfer)
+        };
 
         let details = details_of(contract);
 
-        let [only] = details.contracts.as_slice() else { panic!("expected one contract") };
+        let [only] = details.contracts.as_slice() else {
+            panic!("expected one contract")
+        };
         assert_eq!(only.kind, ContractKind::TransferAsset);
         assert_eq!(only.owner.map(|a| a.to_hex()), Some(owner_hex.to_string()));
     }
@@ -818,7 +1024,9 @@ mod tests {
 
         let details = details_of(contract);
 
-        let [only] = details.contracts.as_slice() else { panic!("expected one contract") };
+        let [only] = details.contracts.as_slice() else {
+            panic!("expected one contract")
+        };
         assert_eq!(only.kind, ContractKind::Unknown(4242));
         assert_eq!(only.owner, None, "where the owner sits is not knowable");
         assert_eq!(only.kind.to_string(), "Unknown(4242)");
@@ -853,17 +1061,24 @@ mod tests {
         };
         let mut raw = RawTransaction::from_node_encoded(tx.encode_to_vec(), &[]).unwrap();
 
-        let request = TransactionRequest { permission_id: Some(2), ..Default::default() };
+        let request = TransactionRequest {
+            permission_id: Some(2),
+            ..Default::default()
+        };
         let err = raw.apply_request_fields(&request).unwrap_err();
         assert!(matches!(err, ResponseError::Malformed(ref m) if m.contains("permission_id")));
     }
 
     #[test]
     fn applies_explicit_tapos_fields_to_node_built_transaction() {
+        let transfer =
+            crate::proto::transaction::Raw::decode(hex::decode(RAW_DATA_A).unwrap().as_slice())
+                .unwrap();
         let tx = crate::proto::Transaction {
             raw_data: Some(crate::proto::transaction::Raw {
                 timestamp: 1,
                 expiration: 2,
+                contract: transfer.contract,
                 ..Default::default()
             }),
             ..Default::default()
@@ -887,8 +1102,18 @@ mod tests {
         assert_eq!(data.data.as_ref(), b"memo");
         assert_eq!(data.timestamp, 10);
         assert_eq!(data.expiration, 20);
-        assert_eq!(raw.timestamp, 10);
-        assert_eq!(raw.expiration, 20);
-        assert_ne!(raw.tx_id(), TxId::from([0; 32]));
+        assert_eq!(raw.timestamp(), 10);
+        assert_eq!(raw.expiration(), 20);
+        let checked =
+            RawTransaction::from_node_encoded(raw.encoded().to_vec(), raw.tx_id().as_slice())
+                .unwrap();
+        assert_eq!(checked, raw);
+
+        let raw_data_hex = hex::encode(raw.raw_data_bytes().unwrap());
+        assert_eq!(
+            RawTransaction::from_raw_data_hex(&raw_data_hex, raw.tx_id()).unwrap(),
+            raw
+        );
+        assert!(RawTransaction::from_raw_data_hex(&raw_data_hex, TxId::ZERO).is_err());
     }
 }

@@ -16,6 +16,17 @@ pub struct NodeInfo {
     pub peer_num: i32,
 }
 
+impl NodeInfo {
+    /// Construct this model from fields supplied by a node or adapter.
+    pub fn new(block: String, solidity_block: String, peer_num: i32) -> Self {
+        Self {
+            block,
+            solidity_block,
+            peer_num,
+        }
+    }
+}
+
 /// A gossip-network peer address.
 #[derive(Clone, Debug)]
 #[non_exhaustive]

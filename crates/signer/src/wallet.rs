@@ -164,7 +164,10 @@ impl TronWallet {
     /// Panics if the wallet holds no credentials, i.e. it was built with
     /// [`Default`] and nothing was registered.
     pub fn default_signer(&self) -> Credential {
-        self.signers.get(&self.default).cloned().expect("wallet has no credentials")
+        self.signers
+            .get(&self.default)
+            .cloned()
+            .expect("wallet has no credentials")
     }
 
     /// The credential for `address`, if this wallet holds one.
@@ -287,8 +290,14 @@ mod tests {
         let sig_b = wallet.sign_hash_with(b.address(), &hash).await.unwrap();
 
         assert_ne!(sig_a, sig_b);
-        assert_eq!(sig_a.recover_address_from_prehash(hash).unwrap(), a.address());
-        assert_eq!(sig_b.recover_address_from_prehash(hash).unwrap(), b.address());
+        assert_eq!(
+            sig_a.recover_address_from_prehash(hash).unwrap(),
+            a.address()
+        );
+        assert_eq!(
+            sig_b.recover_address_from_prehash(hash).unwrap(),
+            b.address()
+        );
         // Unqualified signing uses the default credential.
         assert_eq!(wallet.sign_hash(&hash).await.unwrap(), sig_a);
     }
@@ -299,7 +308,10 @@ mod tests {
         let stranger = LocalSigner::from_hex(KEY_B).unwrap().address();
 
         assert!(!wallet.has_signer_for(&stranger));
-        let err = wallet.sign_hash_with(stranger, &B256::ZERO).await.unwrap_err();
+        let err = wallet
+            .sign_hash_with(stranger, &B256::ZERO)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("missing signing credential"));
     }
 
@@ -312,11 +324,15 @@ mod tests {
         wallet.register_signer(b.clone());
 
         let hash = B256::repeat_byte(7);
-        let signatures =
-            wallet.sign_hash_with_many(&[b.address(), a.address()], &hash).await.unwrap();
+        let signatures = wallet
+            .sign_hash_with_many(&[b.address(), a.address()], &hash)
+            .await
+            .unwrap();
 
-        let signers: Vec<_> =
-            signatures.iter().map(|sig| sig.recover_address_from_prehash(hash).unwrap()).collect();
+        let signers: Vec<_> = signatures
+            .iter()
+            .map(|sig| sig.recover_address_from_prehash(hash).unwrap())
+            .collect();
         assert_eq!(signers, vec![b.address(), a.address()]);
     }
 
@@ -325,8 +341,9 @@ mod tests {
         let a = LocalSigner::from_hex(KEY_A).unwrap();
         let wallet = TronWallet::new(a.clone());
 
-        let signatures =
-            wallet.sign_hash_with_many(&[a.address(), a.address()], &B256::repeat_byte(7)).await;
+        let signatures = wallet
+            .sign_hash_with_many(&[a.address(), a.address()], &B256::repeat_byte(7))
+            .await;
 
         assert_eq!(signatures.unwrap().len(), 1);
     }

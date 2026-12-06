@@ -18,11 +18,29 @@ use crate::error::{ContractError, Result};
 /// part every handle shares: waiting for the receipt.
 #[async_trait]
 pub trait PendingContractTx: Send {
+    /// The broadcast transaction's ID. Save it before waiting if you need to
+    /// resume polling after a timeout.
+    fn tx_id(&self) -> TxId;
+
     /// Poll until the transaction is indexed and return its receipt.
     ///
-    /// Implementors report a timeout as [`ContractError::ConfirmationTimeout`]
-    /// and a confirmed failure as [`ContractError::ExecutionFailed`].
+    /// Returns the receipt for both successful and failed execution.
+    /// A polling timeout is [`ContractError::ConfirmationTimeout`].
     async fn get_receipt(self) -> Result<TransactionInfo>;
+
+    /// Poll and require successful on-chain execution.
+    ///
+    /// Failed execution returns [`ContractError::ExecutionFailed`] with the receipt.
+    async fn get_successful_receipt(self) -> Result<TransactionInfo>
+    where
+        Self: Sized,
+    {
+        let info = self.get_receipt().await?;
+        if !info.is_success() {
+            return Err(ContractError::ExecutionFailed(Box::new(info)));
+        }
+        Ok(info)
+    }
 }
 
 /// The read operations a contract call, energy estimate, or event query needs.
@@ -107,7 +125,7 @@ pub(crate) mod test_provider {
     use super::*;
     use tron_primitives::Bytes;
 
-    /// Canned answers for read paths. Writes report [`ContractError::from_transport`].
+    /// Canned reads and an optional receipt for a broadcast transaction.
     #[derive(Clone, Debug)]
     pub(crate) struct TestProvider {
         /// ABI-encoded bytes `call_contract` returns.
@@ -122,6 +140,8 @@ pub(crate) mod test_provider {
         pub caller: Option<Address>,
         /// [`ContractWriteProvider::signer_address`].
         pub signer: Option<Address>,
+        /// Receipt to return from a pending write.
+        pub pending_receipt: Option<TransactionInfo>,
     }
 
     impl Default for TestProvider {
@@ -133,6 +153,7 @@ pub(crate) mod test_provider {
                 head: Ok(0),
                 caller: None,
                 signer: None,
+                pending_receipt: None,
             }
         }
     }
@@ -190,20 +211,20 @@ pub(crate) mod test_provider {
         }
 
         async fn latest_block_number(&self) -> Result<i64> {
-            self.head
-                .map_err(|message| ContractError::from_transport(message))
+            self.head.map_err(ContractError::from_transport)
         }
     }
 
-    /// Pending handle that never reaches a node.
-    pub(crate) struct TestPending;
+    pub(crate) struct TestPending(TransactionInfo);
 
     #[async_trait]
     impl PendingContractTx for TestPending {
+        fn tx_id(&self) -> TxId {
+            self.0.tx_id
+        }
+
         async fn get_receipt(self) -> Result<TransactionInfo> {
-            Err(ContractError::from_transport(
-                "test provider does not track receipts",
-            ))
+            Ok(self.0)
         }
     }
 
@@ -216,9 +237,10 @@ pub(crate) mod test_provider {
         }
 
         async fn send_transaction(&self, _request: TransactionRequest) -> Result<Self::Pending> {
-            Err(ContractError::from_transport(
-                "test provider does not broadcast",
-            ))
+            self.pending_receipt
+                .clone()
+                .map(TestPending)
+                .ok_or_else(|| ContractError::from_transport("test provider does not broadcast"))
         }
 
         async fn build_transaction(&self, _request: TransactionRequest) -> Result<RawTransaction> {

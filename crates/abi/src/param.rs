@@ -14,7 +14,11 @@ impl TronAbiParam {
     /// Creates a non-indexed ABI parameter.
     #[inline]
     pub fn new(name: impl Into<String>, ty: impl Into<String>) -> Self {
-        Self { indexed: false, name: name.into(), ty: ty.into() }
+        Self {
+            indexed: false,
+            name: name.into(),
+            ty: ty.into(),
+        }
     }
 
     /// Sets whether this parameter is indexed in an event.

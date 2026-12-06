@@ -21,3 +21,26 @@ pub struct ExchangeInfo {
     /// Balance of the second token in the pool.
     pub second_token_balance: i64,
 }
+
+impl ExchangeInfo {
+    /// Construct this model from fields supplied by a node or adapter.
+    pub fn new(
+        exchange_id: i64,
+        creator_address: Address,
+        create_time: i64,
+        first_token_id: String,
+        first_token_balance: i64,
+        second_token_id: String,
+        second_token_balance: i64,
+    ) -> Self {
+        Self {
+            exchange_id,
+            creator_address,
+            create_time,
+            first_token_id,
+            first_token_balance,
+            second_token_id,
+            second_token_balance,
+        }
+    }
+}

@@ -100,7 +100,10 @@ impl ContractType {
     /// Whether this contract type requires a `fee_limit` to be set
     /// (smart-contract operations) versus native contracts that ignore it.
     pub fn needs_fee_limit(&self) -> bool {
-        matches!(self, ContractType::TriggerSmartContract(_) | ContractType::CreateSmartContract(_))
+        matches!(
+            self,
+            ContractType::TriggerSmartContract(_) | ContractType::CreateSmartContract(_)
+        )
     }
 
     /// The owner (sender) address of this contract operation.
@@ -383,7 +386,9 @@ impl OperationSet {
         let Ok(bit) = usize::try_from(kind.id()) else {
             return false;
         };
-        self.0.get(bit / 8).is_some_and(|byte| byte & (1 << (bit % 8)) != 0)
+        self.0
+            .get(bit / 8)
+            .is_some_and(|byte| byte & (1 << (bit % 8)) != 0)
     }
 
     /// Add `kind`, returning whether it was newly inserted.
@@ -848,7 +853,10 @@ impl Permission {
     /// The weight `address` carries in this permission, or `None` if it is not
     /// an authorized key.
     pub fn weight_of(&self, address: &Address) -> Option<i64> {
-        self.keys.iter().find(|key| key.address == *address).map(|key| key.weight)
+        self.keys
+            .iter()
+            .find(|key| key.address == *address)
+            .map(|key| key.weight)
     }
 
     /// The combined weight of the distinct `keys` that this permission
@@ -1125,7 +1133,11 @@ mod tests {
                 continue;
             }
 
-            assert_ne!(ContractKind::from(id), ContractKind::Unknown(id), "protobuf id {id}");
+            assert_ne!(
+                ContractKind::from(id),
+                ContractKind::Unknown(id),
+                "protobuf id {id}"
+            );
         }
     }
 
@@ -1279,7 +1291,10 @@ mod tests {
     fn key(byte: u8, weight: i64) -> PermissionKey {
         let mut bytes = [0u8; 20];
         bytes[19] = byte;
-        PermissionKey { address: Address::from_evm_bytes(bytes), weight }
+        PermissionKey {
+            address: Address::from_evm_bytes(bytes),
+            weight,
+        }
     }
 
     fn two_of_three() -> Permission {
@@ -1323,7 +1338,11 @@ mod tests {
     fn every_contract_kind_survives_a_round_trip_through_its_id() {
         for id in 0..80 {
             let kind = ContractKind::from(id);
-            assert_eq!(kind.id(), id, "{kind} does not report the id it was built from");
+            assert_eq!(
+                kind.id(),
+                id,
+                "{kind} does not report the id it was built from"
+            );
         }
         assert_eq!(ContractKind::from(4_000), ContractKind::Unknown(4_000));
     }
@@ -1369,7 +1388,10 @@ mod tests {
         long[0] = 0b10;
         assert_eq!(OperationSet::from_bytes(&long).unwrap(), short);
         long[33] = 1;
-        assert_eq!(OperationSet::from_bytes(&long), Err(OperationSetError::NonZeroExcessBits));
+        assert_eq!(
+            OperationSet::from_bytes(&long),
+            Err(OperationSetError::NonZeroExcessBits)
+        );
     }
 }
 

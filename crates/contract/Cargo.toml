@@ -25,7 +25,7 @@ alloy-dyn-abi    = { workspace = true, optional = true }
 alloy-json-abi   = { workspace = true, optional = true }
 thiserror        = { workspace = true, optional = true }
 futures          = { workspace = true, optional = true }
-tokio            = { workspace = true, optional = true }
+tokio            = { workspace = true, optional = true, features = ["time"] }
 async-trait      = { workspace = true, optional = true }
 auto_impl        = { workspace = true, optional = true }
 
@@ -46,5 +46,6 @@ provider = [
 ]
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
 alloy-primitives = { workspace = true }
 tron-primitives  = { workspace = true }

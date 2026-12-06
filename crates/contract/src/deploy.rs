@@ -26,6 +26,7 @@
 //!
 //! // Or split into broadcast + poll separately:
 //! let pending = provider.deploy(bytecode).abi(abi).send().await?;
+//! let tx_id = pending.tx_id();
 //! let info = pending.get_receipt().await?;
 //! let contract_address = info.contract_address;
 //! # Ok(()) }
@@ -157,15 +158,15 @@ impl<P: ContractWriteProvider + Clone> DeployBuilder<P> {
     /// Build, sign, broadcast, wait for confirmation, and return the deployed
     /// contract address.
     ///
-    /// Returns [`ContractError::ContractNotDeployed`] if the transaction was
-    /// confirmed but `contract_address` was absent from the receipt (e.g. the
-    /// deployment transaction reverted or the node rejected it).
+    /// Returns [`ContractError::ExecutionFailed`] if the transaction failed and
+    /// [`ContractError::ContractNotDeployed`] if a successful receipt has no
+    /// contract address.
     ///
     /// For a lower-level path that gives you the pending-transaction handle,
     /// use [`send`](Self::send) instead.
     pub async fn deploy(self) -> Result<Address> {
         let pending = self.send().await?;
-        let info = pending.get_receipt().await?;
+        let info = pending.get_successful_receipt().await?;
         info.contract_address
             .ok_or(ContractError::ContractNotDeployed)
     }
@@ -226,5 +227,62 @@ impl<P: ContractWriteProvider + Clone> DeployBuilder<P> {
         }
 
         Ok(req)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tron_primitives::TxId;
+    use tron_rpc_types::{ContractResult, ResourceReceipt, TransactionInfo, TxStatus};
+
+    use super::*;
+    use crate::provider::test_provider::TestProvider;
+
+    fn deployment(receipt: TransactionInfo) -> DeployBuilder<TestProvider> {
+        let provider = TestProvider {
+            pending_receipt: Some(receipt),
+            ..Default::default()
+        };
+        DeployBuilder::new(provider, Bytes::from_static(&[0x60, 0x00])).from(Address::ZERO)
+    }
+
+    fn receipt(result: ContractResult) -> TransactionInfo {
+        TransactionInfo::new(
+            TxId::from([7; 32]),
+            10,
+            0,
+            TxStatus::Success,
+            result,
+            ResourceReceipt::default(),
+        )
+    }
+
+    #[tokio::test]
+    async fn reverted_deployment_is_an_error_even_when_the_receipt_has_an_address() {
+        let mut receipt = receipt(ContractResult::Revert);
+        receipt.contract_address = Some(Address::from_evm_bytes([9; 20]));
+
+        let pending = deployment(receipt.clone()).send().await.unwrap();
+        assert_eq!(pending.get_receipt().await.unwrap(), receipt);
+
+        let err = deployment(receipt.clone()).deploy().await.unwrap_err();
+
+        assert!(matches!(err, ContractError::ExecutionFailed(info) if *info == receipt));
+    }
+
+    #[tokio::test]
+    async fn deployment_only_returns_an_address_from_a_successful_receipt() {
+        let mut receipt = receipt(ContractResult::Success);
+        assert!(matches!(
+            deployment(receipt.clone()).deploy().await,
+            Err(ContractError::ContractNotDeployed)
+        ));
+
+        let address = Address::from_evm_bytes([9; 20]);
+        receipt.contract_address = Some(address);
+        let pending = deployment(receipt.clone()).send().await.unwrap();
+        assert_eq!(pending.tx_id(), receipt.tx_id);
+        assert_eq!(pending.get_receipt().await.unwrap(), receipt);
+        assert_eq!(deployment(receipt).deploy().await.unwrap(), address);
     }
 }

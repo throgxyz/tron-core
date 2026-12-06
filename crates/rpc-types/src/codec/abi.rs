@@ -47,11 +47,19 @@ pub(super) fn to_proto(abi: TronAbi) -> ProtoAbi {
 }
 
 fn param_from_proto(param: ProtoAbiParam) -> TronAbiParam {
-    TronAbiParam { indexed: param.indexed, name: param.name, ty: param.r#type }
+    TronAbiParam {
+        indexed: param.indexed,
+        name: param.name,
+        ty: param.r#type,
+    }
 }
 
 fn param_to_proto(param: TronAbiParam) -> ProtoAbiParam {
-    ProtoAbiParam { indexed: param.indexed, name: param.name, r#type: param.ty }
+    ProtoAbiParam {
+        indexed: param.indexed,
+        name: param.name,
+        r#type: param.ty,
+    }
 }
 
 #[cfg(test)]
@@ -77,7 +85,10 @@ mod tests {
 
         let domain = from_proto(proto.clone());
         assert_eq!(domain.entries[0].entry_type, TronAbiEntryType::Unknown(99));
-        assert_eq!(domain.entries[0].state_mutability, TronAbiStateMutability::Unknown(98));
+        assert_eq!(
+            domain.entries[0].state_mutability,
+            TronAbiStateMutability::Unknown(98)
+        );
         assert_eq!(domain.entries[0].inputs[0].ty, "tuple");
         assert_eq!(to_proto(domain), proto);
     }

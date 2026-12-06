@@ -46,6 +46,4 @@ pub use transaction::{
     TransactionDetails, TransactionRequest, estimate_bandwidth_from_raw_data_hex,
 };
 pub use trc10::AssetInfo;
-pub use tron_abi::{
-    TronAbi, TronAbiEntry, TronAbiEntryType, TronAbiParam, TronAbiStateMutability,
-};
+pub use tron_abi::{TronAbi, TronAbiEntry, TronAbiEntryType, TronAbiParam, TronAbiStateMutability};

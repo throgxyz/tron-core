@@ -30,6 +30,24 @@ pub struct AccountInfo {
     pub trc10_balances: HashMap<String, i64>,
 }
 
+impl AccountInfo {
+    /// Constructs account state from its identity, balance, and activation status.
+    /// Optional account data starts empty and can be populated by the caller.
+    pub fn new(address: Address, balance: Trx, is_activated: bool) -> Self {
+        Self {
+            address,
+            balance,
+            name: String::new(),
+            is_activated,
+            frozen_v2: Vec::new(),
+            unfrozen_v2: Vec::new(),
+            votes: Vec::new(),
+            permissions: AccountPermissions::default(),
+            trc10_balances: HashMap::new(),
+        }
+    }
+}
+
 /// A Stake 2.0 frozen-balance entry.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -38,6 +56,13 @@ pub struct FreezeV2 {
     pub resource: ResourceCode,
     /// Staked amount.
     pub amount: Trx,
+}
+
+impl FreezeV2 {
+    /// Constructs a frozen stake entry.
+    pub const fn new(resource: ResourceCode, amount: Trx) -> Self {
+        Self { resource, amount }
+    }
 }
 
 /// A Stake 2.0 in-progress unfreeze entry.
@@ -52,6 +77,17 @@ pub struct UnfreezeV2 {
     pub expire_time_ms: i64,
 }
 
+impl UnfreezeV2 {
+    /// Constructs an unfreeze entry with a Unix timestamp in milliseconds.
+    pub const fn new(resource: ResourceCode, amount: Trx, expire_time_ms: i64) -> Self {
+        Self {
+            resource,
+            amount,
+            expire_time_ms,
+        }
+    }
+}
+
 /// A witness vote.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -60,6 +96,16 @@ pub struct Vote {
     pub vote_address: Address,
     /// Number of votes cast.
     pub vote_count: i64,
+}
+
+impl Vote {
+    /// Constructs a witness vote entry.
+    pub const fn new(vote_address: Address, vote_count: i64) -> Self {
+        Self {
+            vote_address,
+            vote_count,
+        }
+    }
 }
 
 /// The set of permissions on an account.
@@ -178,6 +224,27 @@ pub struct WitnessInfo {
     pub total_missed: i64,
     /// Whether this SR is currently in the active producing set (top 27).
     pub is_active: bool,
+}
+
+impl WitnessInfo {
+    /// Construct this model from fields supplied by a node or adapter.
+    pub fn new(
+        address: Address,
+        vote_count: i64,
+        url: String,
+        total_produced: i64,
+        total_missed: i64,
+        is_active: bool,
+    ) -> Self {
+        Self {
+            address,
+            vote_count,
+            url,
+            total_produced,
+            total_missed,
+            is_active,
+        }
+    }
 }
 
 /// Index of all delegation relationships for an account.
