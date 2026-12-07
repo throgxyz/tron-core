@@ -230,6 +230,27 @@ pub struct DelegatedResource {
     pub energy_expire_time_ms: i64,
 }
 
+impl DelegatedResource {
+    /// Construct this model from fields supplied by a node or adapter.
+    pub fn new(
+        from: Address,
+        to: Address,
+        bandwidth_amount: Trx,
+        energy_amount: Trx,
+        bandwidth_expire_time_ms: i64,
+        energy_expire_time_ms: i64,
+    ) -> Self {
+        Self {
+            from,
+            to,
+            bandwidth_amount,
+            energy_amount,
+            bandwidth_expire_time_ms,
+            energy_expire_time_ms,
+        }
+    }
+}
+
 /// On-chain super representative (SR) or SR candidate.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -279,6 +300,13 @@ pub struct DelegatedResourceIndex {
     pub from_accounts: Vec<Address>,
     /// Accounts this address delegated **to**.
     pub to_accounts: Vec<Address>,
+}
+
+impl DelegatedResourceIndex {
+    /// Construct this model from fields supplied by a node or adapter.
+    pub fn new(account: Address, from_accounts: Vec<Address>, to_accounts: Vec<Address>) -> Self {
+        Self { account, from_accounts, to_accounts }
+    }
 }
 
 #[cfg(test)]
