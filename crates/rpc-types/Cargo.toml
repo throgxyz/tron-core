@@ -3,7 +3,7 @@ name         = "tron-rpc-types"
 description  = "TRON domain model and protobuf message types for the SDK."
 keywords     = ["tron", "blockchain", "protobuf", "cryptocurrency", "rpc"]
 categories   = ["cryptography::cryptocurrencies", "api-bindings", "encoding"]
-version      = { workspace = true }
+version      = "0.6.1"
 edition      = { workspace = true }
 rust-version = { workspace = true }
 license      = { workspace = true }

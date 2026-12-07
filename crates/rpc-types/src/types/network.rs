@@ -37,6 +37,13 @@ pub struct NodeAddress {
     pub port: i32,
 }
 
+impl NodeAddress {
+    /// Construct a peer address from fields supplied by a node or adapter.
+    pub fn new(host: String, port: i32) -> Self {
+        Self { host, port }
+    }
+}
+
 /// Chain properties reported by `TronProvider::get_dynamic_properties`.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -125,6 +132,29 @@ pub struct ProposalInfo {
     pub approvals: Vec<Address>,
     /// Current state.
     pub state: ProposalState,
+}
+
+impl ProposalInfo {
+    /// Construct this model from fields supplied by a node or adapter.
+    pub fn new(
+        proposal_id: i64,
+        proposer_address: Option<Address>,
+        parameters: HashMap<i64, i64>,
+        expiration_time: i64,
+        create_time: i64,
+        approvals: Vec<Address>,
+        state: ProposalState,
+    ) -> Self {
+        Self {
+            proposal_id,
+            proposer_address,
+            parameters,
+            expiration_time,
+            create_time,
+            approvals,
+            state,
+        }
+    }
 }
 
 #[cfg(test)]

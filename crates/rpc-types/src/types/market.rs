@@ -39,6 +39,35 @@ pub struct MarketOrderInfo {
     pub state: MarketOrderState,
 }
 
+impl MarketOrderInfo {
+    /// Construct this model from fields supplied by a node or adapter.
+    pub fn new(
+        order_id: B256,
+        owner_address: Address,
+        create_time: i64,
+        sell_token_id: String,
+        sell_token_quantity: i64,
+        buy_token_id: String,
+        buy_token_quantity: i64,
+        sell_token_quantity_remain: i64,
+        sell_token_quantity_return: i64,
+        state: MarketOrderState,
+    ) -> Self {
+        Self {
+            order_id,
+            owner_address,
+            create_time,
+            sell_token_id,
+            sell_token_quantity,
+            buy_token_id,
+            buy_token_quantity,
+            sell_token_quantity_remain,
+            sell_token_quantity_return,
+            state,
+        }
+    }
+}
+
 /// A trading pair on the order-book DEX.
 #[derive(Clone, Debug)]
 pub struct MarketOrderPair {
