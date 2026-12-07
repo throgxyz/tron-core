@@ -41,6 +41,10 @@ pub struct MarketOrderInfo {
 
 impl MarketOrderInfo {
     /// Construct this model from fields supplied by a node or adapter.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "constructor mirrors the market order fields"
+    )]
     pub fn new(
         order_id: B256,
         owner_address: Address,
