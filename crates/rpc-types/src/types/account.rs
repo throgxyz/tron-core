@@ -305,7 +305,11 @@ pub struct DelegatedResourceIndex {
 impl DelegatedResourceIndex {
     /// Construct this model from fields supplied by a node or adapter.
     pub fn new(account: Address, from_accounts: Vec<Address>, to_accounts: Vec<Address>) -> Self {
-        Self { account, from_accounts, to_accounts }
+        Self {
+            account,
+            from_accounts,
+            to_accounts,
+        }
     }
 }
 
