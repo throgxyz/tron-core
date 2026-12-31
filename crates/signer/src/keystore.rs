@@ -29,11 +29,12 @@
 use std::path::{Path, PathBuf};
 
 use aes::cipher::{KeyIvInit, StreamCipher};
-use rand::Rng;
+use rand::CryptoRng;
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Keccak256};
 use thiserror::Error;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::SignerError;
 
@@ -176,7 +177,7 @@ pub(crate) fn encrypt_to_file<P: AsRef<Path>>(
     address: &str,
     password: &str,
     dir: P,
-    rng: &mut impl Rng,
+    rng: &mut impl CryptoRng,
 ) -> Result<PathBuf, SignerError> {
     let ks = encrypt_inner(key_bytes, address, password, rng, LOG_N, R, P)?;
     let path = dir.as_ref().join(format!("{}.json", ks.id));
@@ -202,7 +203,7 @@ pub fn encrypt(
     key_bytes: &[u8; 32],
     address: &str,
     password: &str,
-    rng: &mut impl Rng,
+    rng: &mut impl CryptoRng,
 ) -> Result<KeystoreFile, SignerError> {
     encrypt_inner(key_bytes, address, password, rng, LOG_N, R, P)
 }
@@ -221,7 +222,7 @@ pub fn decrypt(ks: &KeystoreFile, password: &str) -> Result<[u8; 32], SignerErro
     let iv: [u8; 16] = iv_bytes
         .try_into()
         .map_err(|_| KeystoreError::InvalidField("iv must be 16 bytes"))?;
-    let mut ciphertext = hex::decode(&ks.crypto.ciphertext)?;
+    let mut ciphertext = Zeroizing::new(hex::decode(&ks.crypto.ciphertext)?);
     let stored_mac = hex::decode(&ks.crypto.mac)?;
 
     // ── Derive key ────────────────────────────────────────────────────────────
@@ -242,6 +243,7 @@ pub fn decrypt(ks: &KeystoreFile, password: &str) -> Result<[u8; 32], SignerErro
     cipher.apply_keystream(&mut ciphertext);
 
     ciphertext
+        .as_slice()
         .try_into()
         .map_err(|_| KeystoreError::InvalidField("ciphertext must be 32 bytes").into())
 }
@@ -251,14 +253,14 @@ fn derive_key(
     kdf: &str,
     params: &KdfparamsType,
     password: &str,
-) -> Result<[u8; DK_LEN], SignerError> {
+) -> Result<Zeroizing<[u8; DK_LEN]>, SignerError> {
     // The MAC and cipher keys are carved out of a 32-byte derived key, so any
     // other length would slice out of bounds.
     if params.dklen() as usize != DK_LEN {
         return Err(KeystoreError::InvalidField("dklen must be 32").into());
     }
     let salt = hex::decode(params.salt())?;
-    let mut derived_key = [0u8; DK_LEN];
+    let mut derived_key = Zeroizing::new([0u8; DK_LEN]);
 
     match (kdf, params) {
         ("scrypt", KdfparamsType::Scrypt { n, r, p, .. }) => {
@@ -267,7 +269,7 @@ fn derive_key(
             }
             let params = scrypt::Params::new(n.trailing_zeros() as u8, *r, *p)
                 .map_err(|e| KeystoreError::Scrypt(e.to_string()))?;
-            scrypt::scrypt(password.as_bytes(), &salt, &params, &mut derived_key)
+            scrypt::scrypt(password.as_bytes(), &salt, &params, &mut *derived_key)
                 .map_err(|e| KeystoreError::Scrypt(e.to_string()))?;
         }
         ("pbkdf2", KdfparamsType::Pbkdf2 { c, prf, .. }) => {
@@ -277,7 +279,7 @@ fn derive_key(
             if *c == 0 {
                 return Err(KeystoreError::InvalidField("pbkdf2 c must be non-zero").into());
             }
-            pbkdf2::pbkdf2_hmac::<sha2::Sha256>(password.as_bytes(), &salt, *c, &mut derived_key);
+            pbkdf2::pbkdf2_hmac::<sha2::Sha256>(password.as_bytes(), &salt, *c, &mut *derived_key);
         }
         ("scrypt" | "pbkdf2", _) => {
             return Err(KeystoreError::InvalidField("kdfparams do not match kdf").into());
@@ -294,7 +296,7 @@ fn encrypt_inner(
     key_bytes: &[u8; 32],
     address: &str,
     password: &str,
-    rng: &mut impl Rng,
+    rng: &mut impl CryptoRng,
     log_n: u8,
     r: u32,
     p: u32,
@@ -308,8 +310,8 @@ fn encrypt_inner(
     // ── Derive key via scrypt ─────────────────────────────────────────────────
     let params =
         scrypt::Params::new(log_n, r, p).map_err(|e| KeystoreError::Scrypt(e.to_string()))?;
-    let mut derived_key = [0u8; DK_LEN];
-    scrypt::scrypt(password.as_bytes(), &salt, &params, &mut derived_key)
+    let mut derived_key = Zeroizing::new([0u8; DK_LEN]);
+    scrypt::scrypt(password.as_bytes(), &salt, &params, &mut *derived_key)
         .map_err(|e| KeystoreError::Scrypt(e.to_string()))?;
 
     // ── Encrypt: AES-128-CTR (key = derivedKey[0..16]) ───────────────────────

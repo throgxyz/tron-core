@@ -5,11 +5,11 @@ use std::{collections::HashMap, fmt};
 use tron_abi::TronAbi;
 use tron_primitives::{Address, B256, Bytes, ResourceCode, Trc10Amount, Trx};
 
-/// All TRON native contract types. Discriminants mirror the protobuf
-/// `Transaction.Contract.ContractType` enum.
+/// Typed parameters for native operations a provider can build.
 ///
-/// Only the `v0` variants carry fully-defined parameter structs today; the
-/// remaining variants are reserved for later milestones.
+/// Use [`ContractKind`] for wire IDs. Reading typed parameters from an existing
+/// transaction supports the subset listed by
+/// [`decode_operation`](crate::TransactionContractDetails::decode_operation).
 ///
 /// Exhaustive, unlike the types a node returns: a provider routes every variant
 /// to the endpoint that builds it, and that table has to stop compiling when a
@@ -1113,6 +1113,29 @@ pub struct ConstantCallResult {
     pub revert_reason: Option<String>,
 }
 
+/// Metadata about a deployed smart contract.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct SmartContractInfo {
+    /// Contract address.
+    pub address: Option<Address>,
+    /// Deployer address.
+    pub origin_address: Option<Address>,
+    /// Native TRON ABI metadata returned by the node.
+    pub abi: TronAbi,
+    /// Creation bytecode (as supplied to `deploy_contract`).
+    pub bytecode: Bytes,
+    /// Deployed (runtime) bytecode — only populated by
+    /// `TronProvider::get_contract_info`.
+    pub runtime_bytecode: Option<Bytes>,
+    /// Contract name.
+    pub name: String,
+    /// Percentage of energy the caller pays.
+    pub consume_user_resource_percent: i64,
+    /// Per-call energy cap charged to the origin.
+    pub origin_energy_limit: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1389,27 +1412,4 @@ mod tests {
             Err(OperationSetError::NonZeroExcessBits)
         );
     }
-}
-
-/// Metadata about a deployed smart contract.
-#[derive(Clone, Debug, Default)]
-#[non_exhaustive]
-pub struct SmartContractInfo {
-    /// Contract address.
-    pub address: Option<Address>,
-    /// Deployer address.
-    pub origin_address: Option<Address>,
-    /// Native TRON ABI metadata returned by the node.
-    pub abi: TronAbi,
-    /// Creation bytecode (as supplied to `deploy_contract`).
-    pub bytecode: Bytes,
-    /// Deployed (runtime) bytecode — only populated by
-    /// `TronProvider::get_contract_info`.
-    pub runtime_bytecode: Option<Bytes>,
-    /// Contract name.
-    pub name: String,
-    /// Percentage of energy the caller pays.
-    pub consume_user_resource_percent: i64,
-    /// Per-call energy cap charged to the origin.
-    pub origin_energy_limit: i64,
 }

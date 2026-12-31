@@ -1,13 +1,15 @@
 # tron-core
 
-Shared Rust libraries for TRON addresses, amounts, signing, transaction models, and smart contract bindings. The crates operate on local data. Network clients live in [tronz](https://github.com/throgxyz/tronz) for gRPC and in `tronvia` for node HTTP and TronGrid indexer queries.
+Shared Rust libraries for TRON addresses, amounts, signing, transaction models, and smart contract bindings. The crates operate on local data. Network clients live in [tronz](https://github.com/throgxyz/tronz) for gRPC and in [tronvia](https://github.com/throgxyz/tronvia) for node HTTP and TronGrid indexer queries.
+
+See the [0.7 migration guide](docs/migration-0.7.md) before upgrading an existing wallet or contract provider.
 
 ## Installation
 
-Add the crate for the API you need. `tron-core` is the workspace name. Applications that use `tronz` can import shared types through `tronz` and let Cargo resolve the underlying packages.
+For local development, clone this workspace next to your application and add the crate for the API you need. `tron-core` is the workspace name. Applications that use `tronz` can import shared types through `tronz` and let Cargo resolve the underlying packages.
 
 ```sh
-cargo add tron-primitives@0.6.0
+cargo add --path ../tron-core/crates/primitives
 ```
 
 | Crate | Use it for |
@@ -41,8 +43,8 @@ For examples of transaction signing, receipt handling, and contract bindings, se
 The minimum supported Rust version is **1.91.1**. The protobuf bindings are checked in, so building the workspace does not require `protoc`.
 
 ```sh
-cargo test --workspace --locked --all-features
-cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 
 ## Publishing

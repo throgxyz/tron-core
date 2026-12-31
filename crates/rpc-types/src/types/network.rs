@@ -157,6 +157,21 @@ impl ProposalInfo {
     }
 }
 
+/// Multi-sig sign-weight query result.
+///
+/// Returned by `TronProvider::get_transaction_sign_weight`.
+#[derive(Clone, Debug)]
+pub struct SignWeight {
+    /// Addresses that have already signed.
+    pub approved_list: Vec<Address>,
+    /// Combined weight of all current signatures.
+    pub current_weight: i64,
+    /// Weight required to reach the threshold.
+    pub required_weight: i64,
+    /// Human-readable result message from the node.
+    pub result: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,19 +189,4 @@ mod tests {
         assert_eq!(ProposalState::from(99), ProposalState::Unknown(99));
         assert_eq!(ProposalState::from(-1), ProposalState::Unknown(-1));
     }
-}
-
-/// Multi-sig sign-weight query result.
-///
-/// Returned by `TronProvider::get_transaction_sign_weight`.
-#[derive(Clone, Debug)]
-pub struct SignWeight {
-    /// Addresses that have already signed.
-    pub approved_list: Vec<Address>,
-    /// Combined weight of all current signatures.
-    pub current_weight: i64,
-    /// Weight required to reach the threshold.
-    pub required_weight: i64,
-    /// Human-readable result message from the node.
-    pub result: String,
 }

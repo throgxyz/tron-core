@@ -29,16 +29,19 @@ impl LocalSigner {
 
     /// Build from a 32-byte private key slice.
     pub fn from_slice(bytes: &[u8]) -> Result<Self, SignerError> {
-        let arr: [u8; 32] = bytes.try_into().map_err(|_| {
+        let arr: &[u8; 32] = bytes.try_into().map_err(|_| {
             SignerError::InvalidKey(format!("expected 32 bytes, got {}", bytes.len()))
         })?;
-        Self::from_bytes(&arr)
+        Self::from_bytes(arr)
     }
 
     /// Build from a hex-encoded private key (with or without `0x`).
     pub fn from_hex(s: &str) -> Result<Self, SignerError> {
         let s = s.strip_prefix("0x").unwrap_or(s);
-        Self::from_slice(&hex::decode(s)?)
+        let bytes = hex::decode(s)?;
+        #[cfg(feature = "zeroize")]
+        let bytes = zeroize::Zeroizing::new(bytes);
+        Self::from_slice(&bytes)
     }
 
     /// Build from an existing `k256` signing key.
@@ -59,16 +62,9 @@ impl LocalSigner {
     ///
     /// Requires the `rand` feature.
     #[cfg(feature = "rand")]
-    pub fn random_with<R: rand::Rng + rand::CryptoRng>(rng: &mut R) -> Self {
-        // `rand` and the `rand_core` that `k256` re-exports are different major
-        // versions, so draw the scalar here and resample the vanishingly
-        // unlikely values that fall outside the curve order.
-        loop {
-            let bytes: [u8; 32] = rng.random();
-            if let Ok(signer) = Self::from_bytes(&bytes) {
-                return signer;
-            }
-        }
+    pub fn random_with<R: rand::CryptoRng>(rng: &mut R) -> Self {
+        use k256::elliptic_curve::Generate;
+        Self::from_signing_key(SigningKey::generate_from_rng(rng))
     }
 
     /// The TRON address that corresponds to this signer's key.
@@ -99,7 +95,7 @@ impl LocalSigner {
         dir: P,
         password: &str,
     ) -> Result<std::path::PathBuf, crate::SignerError> {
-        let key_bytes: [u8; 32] = self.key.to_bytes().into();
+        let key_bytes = zeroize::Zeroizing::new(self.to_bytes());
         crate::keystore::encrypt_to_file(
             &key_bytes,
             &self.address.to_string(),
@@ -120,7 +116,8 @@ impl LocalSigner {
         path: P,
         password: &str,
     ) -> Result<Self, crate::SignerError> {
-        let key_bytes = crate::keystore::decrypt_from_file(path, password)?;
+        let key_bytes =
+            zeroize::Zeroizing::new(crate::keystore::decrypt_from_file(path, password)?);
         Self::from_bytes(&key_bytes)
     }
 }
@@ -150,7 +147,7 @@ impl FromStr for LocalSigner {
 
 impl PartialEq for LocalSigner {
     fn eq(&self, other: &Self) -> bool {
-        self.address == other.address && self.key.to_bytes() == other.key.to_bytes()
+        self.address == other.address && self.key == other.key
     }
 }
 
@@ -158,7 +155,7 @@ impl Eq for LocalSigner {}
 
 impl TronSignerSync for LocalSigner {
     fn sign_hash_sync(&self, hash: &B256) -> Result<RecoverableSignature, SignerError> {
-        let (sig, recid) = self.key.sign_prehash_recoverable(hash.as_slice())?;
+        let (sig, recid) = self.key.sign_prehash_recoverable(hash.as_slice());
         Ok(RecoverableSignature::from_signature(&sig, recid))
     }
 }

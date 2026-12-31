@@ -267,6 +267,7 @@ mod tests {
 
         let err = deployment(receipt.clone()).deploy().await.unwrap_err();
 
+        assert_eq!(err.tx_id(), Some(receipt.tx_id));
         assert!(matches!(err, ContractError::ExecutionFailed(info) if *info == receipt));
     }
 

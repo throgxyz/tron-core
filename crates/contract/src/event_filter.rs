@@ -395,20 +395,37 @@ mod tests {
         assert_eq!(events[0].value, alloy_primitives::U256::from(42u64));
     }
 
-    #[test]
-    fn anonymous_filter_skips_unrelated_logs_from_the_same_emitter() {
+    #[tokio::test]
+    async fn anonymous_watcher_advances_past_unrelated_logs_from_the_same_emitter() {
+        use tron_rpc_types::{ContractResult, TransactionInfo, TxStatus};
+
         let contract = addr(1);
-        let filter =
-            TronEventFilter::<_, AnonymousValue>::new(TestProvider::default(), Some(contract));
-        let logs = [
+        let mut receipt = TransactionInfo::new(
+            TxId::repeat_byte(42),
+            100,
+            0,
+            TxStatus::Success,
+            ContractResult::Success,
+            Default::default(),
+        );
+        receipt.logs = vec![
             transfer_log(contract, addr(2), addr(3), 1),
             Log::new(contract, vec![], [0; 32].to_vec()).unwrap(),
             anonymous_value_log(contract, addr(4), 42),
         ];
 
-        let events = filter.decode_logs(&logs).unwrap();
+        let provider = TestProvider {
+            head: Ok(100 + DEFAULT_CONFIRMATIONS),
+            pending_receipt: Some(receipt),
+            ..Default::default()
+        };
+        let mut watcher =
+            TronEventFilter::<_, AnonymousValue>::new(provider, Some(contract)).watch_from(100);
+        let events = watcher.poll().await.unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].value, alloy_primitives::U256::from(42u64));
+        assert_eq!(watcher.next_block(), 101);
+        assert!(watcher.poll().await.unwrap().is_empty());
     }
 
     #[test]

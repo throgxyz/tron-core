@@ -1,5 +1,8 @@
-#![cfg_attr(not(doctest), doc = include_str!("../README.md"))]
-#![cfg_attr(all(doctest, feature = "provider"), doc = include_str!("../README.md"))]
+#![cfg_attr(feature = "provider", doc = include_str!("../README.md"))]
+#![cfg_attr(
+    not(feature = "provider"),
+    doc = "Static TRON ABI bindings. Use [`trc20`], [`trc721`] or [`sol!`] to encode and decode contract data. Enable `provider` for contract instances, deployment and event filtering."
+)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]

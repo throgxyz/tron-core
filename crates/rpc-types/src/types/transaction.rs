@@ -9,8 +9,10 @@ use crate::{
     types::{
         BlockInfo,
         contract::{
-            ContractKind, ContractType, CreateAccountContract, OwnerField, TransferAssetContract,
-            TransferContract, TriggerSmartContract,
+            ContractKind, ContractType, CreateAccountContract, DelegateResourceContract,
+            FreezeBalanceV2Contract, OwnerField, TransferAssetContract, TransferContract,
+            TriggerSmartContract, UnDelegateResourceContract, UnfreezeBalanceV2Contract,
+            WithdrawExpireUnfreezeContract,
         },
     },
 };
@@ -412,7 +414,9 @@ pub struct TransactionContractDetails {
 
 impl TransactionContractDetails {
     /// Decode the typed parameters of a TRX transfer, TRC-10 transfer, account
-    /// creation, or smart contract call. Other operations return `Ok(None)`.
+    /// creation, smart contract call, Stake 2.0 freeze, unfreeze, delegation,
+    /// undelegation or expired withdrawal. Other operations return `Ok(None)`.
+    /// A locked delegation with the default duration retains `Some(0)`.
     ///
     /// A missing or malformed payload for a supported operation returns an error.
     pub fn decode_operation(&self) -> Result<Option<ContractType>, ResponseError> {
@@ -425,6 +429,11 @@ impl TransactionContractDetails {
                 | ContractKind::TransferAsset
                 | ContractKind::CreateAccount
                 | ContractKind::TriggerSmartContract
+                | ContractKind::FreezeBalanceV2
+                | ContractKind::UnfreezeBalanceV2
+                | ContractKind::DelegateResource
+                | ContractKind::UnDelegateResource
+                | ContractKind::WithdrawExpireUnfreeze
         ) {
             return Ok(None);
         }
@@ -444,6 +453,11 @@ impl TransactionContractDetails {
         let amount = |sun| {
             Trx::from_sun(sun)
                 .map_err(|error| ResponseError::Malformed(format!("bad contract amount: {error}")))
+        };
+
+        let resource = |code| {
+            tron_primitives::ResourceCode::from_i32(code)
+                .ok_or_else(|| ResponseError::Malformed(format!("unknown resource code: {code}")))
         };
 
         let operation = match self.kind {
@@ -486,6 +500,52 @@ impl TransactionContractDetails {
                         },
                     )?,
                     token_id: value.token_id,
+                })
+            }
+            ContractKind::FreezeBalanceV2 => {
+                let value = proto::FreezeBalanceV2Contract::decode(parameter)?;
+                ContractType::FreezeBalanceV2(FreezeBalanceV2Contract {
+                    owner_address,
+                    frozen_balance: amount(value.frozen_balance)?,
+                    resource: resource(value.resource)?,
+                })
+            }
+            ContractKind::UnfreezeBalanceV2 => {
+                let value = proto::UnfreezeBalanceV2Contract::decode(parameter)?;
+                ContractType::UnfreezeBalanceV2(UnfreezeBalanceV2Contract {
+                    owner_address,
+                    unfreeze_balance: amount(value.unfreeze_balance)?,
+                    resource: resource(value.resource)?,
+                })
+            }
+            ContractKind::DelegateResource => {
+                let value = proto::DelegateResourceContract::decode(parameter)?;
+                if value.lock_period < 0 || (!value.lock && value.lock_period != 0) {
+                    return Err(ResponseError::Malformed(
+                        "invalid delegation lock period".into(),
+                    ));
+                }
+                ContractType::DelegateResource(DelegateResourceContract {
+                    owner_address,
+                    balance: amount(value.balance)?,
+                    resource: resource(value.resource)?,
+                    receiver_address: address(&value.receiver_address)?,
+                    lock_period: value.lock.then_some(value.lock_period),
+                })
+            }
+            ContractKind::UnDelegateResource => {
+                let value = proto::UnDelegateResourceContract::decode(parameter)?;
+                ContractType::UnDelegateResource(UnDelegateResourceContract {
+                    owner_address,
+                    balance: amount(value.balance)?,
+                    resource: resource(value.resource)?,
+                    receiver_address: address(&value.receiver_address)?,
+                })
+            }
+            ContractKind::WithdrawExpireUnfreeze => {
+                proto::WithdrawExpireUnfreezeContract::decode(parameter)?;
+                ContractType::WithdrawExpireUnfreeze(WithdrawExpireUnfreezeContract {
+                    owner_address,
                 })
             }
             _ => unreachable!("operation kind was checked above"),
@@ -1127,6 +1187,149 @@ mod tests {
                 value: message.encode_to_vec(),
             }),
             ..Default::default()
+        }
+    }
+
+    fn decode_native(
+        kind: ContractKind,
+        message: &impl prost::Message,
+    ) -> Result<Option<ContractType>, ResponseError> {
+        details_of(crate::proto::transaction::Contract {
+            r#type: kind.id(),
+            ..parameter(message)
+        })
+        .contracts[0]
+            .decode_operation()
+    }
+
+    #[test]
+    fn stake_operations_preserve_owner_resource_and_principal() {
+        use crate::proto;
+        use tron_primitives::ResourceCode;
+
+        let owner = Address::from_evm_bytes([1; 20]);
+        let receiver = Address::from_evm_bytes([2; 20]);
+        let bytes = owner.as_bytes().to_vec();
+        let freeze = proto::FreezeBalanceV2Contract {
+            owner_address: bytes.clone(),
+            frozen_balance: 123,
+            resource: 1,
+        };
+        let Some(ContractType::FreezeBalanceV2(op)) =
+            decode_native(ContractKind::FreezeBalanceV2, &freeze).unwrap()
+        else {
+            panic!("expected freeze")
+        };
+        assert_eq!(op.owner_address, owner);
+        assert_eq!(op.frozen_balance.as_sun(), 123);
+        assert_eq!(op.resource, ResourceCode::Energy);
+
+        let unfreeze = proto::UnfreezeBalanceV2Contract {
+            owner_address: bytes.clone(),
+            unfreeze_balance: 456,
+            resource: 0,
+        };
+        let Some(ContractType::UnfreezeBalanceV2(op)) =
+            decode_native(ContractKind::UnfreezeBalanceV2, &unfreeze).unwrap()
+        else {
+            panic!("expected unfreeze")
+        };
+        assert_eq!(op.owner_address, owner);
+        assert_eq!(op.unfreeze_balance.as_sun(), 456);
+        assert_eq!(op.resource, ResourceCode::Bandwidth);
+
+        let reclaim = proto::UnDelegateResourceContract {
+            owner_address: bytes.clone(),
+            receiver_address: receiver.as_bytes().to_vec(),
+            balance: 789,
+            resource: 1,
+        };
+        let Some(ContractType::UnDelegateResource(op)) =
+            decode_native(ContractKind::UnDelegateResource, &reclaim).unwrap()
+        else {
+            panic!("expected undelegation")
+        };
+        assert_eq!(op.owner_address, owner);
+        assert_eq!(op.receiver_address, receiver);
+        assert_eq!(op.balance.as_sun(), 789);
+        assert_eq!(op.resource, ResourceCode::Energy);
+
+        let withdraw = proto::WithdrawExpireUnfreezeContract {
+            owner_address: bytes.clone(),
+        };
+        let Some(ContractType::WithdrawExpireUnfreeze(op)) =
+            decode_native(ContractKind::WithdrawExpireUnfreeze, &withdraw).unwrap()
+        else {
+            panic!("expected withdrawal")
+        };
+        assert_eq!(op.owner_address, owner);
+        let cancel = proto::CancelAllUnfreezeV2Contract {
+            owner_address: bytes,
+        };
+        assert!(
+            decode_native(ContractKind::CancelAllUnfreezeV2, &cancel)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn delegation_distinguishes_default_lock_and_rejects_lossy_parameters() {
+        use crate::proto::DelegateResourceContract as Wire;
+        let owner = Address::from_evm_bytes([1; 20]);
+        let receiver = Address::from_evm_bytes([2; 20]);
+        let wire = Wire {
+            owner_address: owner.as_bytes().to_vec(),
+            receiver_address: receiver.as_bytes().to_vec(),
+            balance: 500,
+            resource: 1,
+            lock: false,
+            lock_period: 0,
+        };
+        for period in [None, Some(0), Some(14)] {
+            let message = Wire {
+                lock: period.is_some(),
+                lock_period: period.unwrap_or_default(),
+                ..wire.clone()
+            };
+            let Some(ContractType::DelegateResource(op)) =
+                decode_native(ContractKind::DelegateResource, &message).unwrap()
+            else {
+                panic!("expected delegation")
+            };
+            assert_eq!(op.owner_address, owner);
+            assert_eq!(op.receiver_address, receiver);
+            assert_eq!(op.resource, tron_primitives::ResourceCode::Energy);
+            assert_eq!(op.balance.as_sun(), 500);
+            assert_eq!(op.lock_period, period);
+        }
+        for invalid in [
+            Wire {
+                balance: -1,
+                ..wire.clone()
+            },
+            Wire {
+                resource: 99,
+                ..wire.clone()
+            },
+            Wire {
+                receiver_address: vec![1],
+                ..wire.clone()
+            },
+            Wire {
+                lock: true,
+                lock_period: -1,
+                ..wire.clone()
+            },
+            Wire {
+                lock_period: 14,
+                ..wire
+            },
+        ] {
+            assert!(matches!(
+                decode_native(ContractKind::DelegateResource, &invalid),
+                Err(ResponseError::Malformed(_))
+            ));
         }
     }
 

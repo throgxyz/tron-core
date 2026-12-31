@@ -85,8 +85,10 @@ pub enum ContractError {
     ///
     /// [`last_error`](Self::ConfirmationTimeout::last_error) is the last failure
     /// seen while polling, when the client reported one.
-    #[error("timed out waiting for transaction confirmation{}", .last_error.as_ref().map(|e| format!(": {e}")).unwrap_or_default())]
+    #[error("timed out waiting for confirmation of transaction {tx_id}{}", .last_error.as_ref().map(|e| format!(": {e}")).unwrap_or_default())]
     ConfirmationTimeout {
+        /// ID of the transaction being polled.
+        tx_id: TxId,
         /// The last failure seen while polling.
         last_error: Option<String>,
     },
@@ -104,10 +106,13 @@ impl From<alloy_sol_types::Error> for ContractError {
 }
 
 impl ContractError {
-    /// The transaction ID to look up when a broadcast was not acknowledged.
+    /// The transaction ID for an uncertain broadcast, timeout, or failed execution.
     pub const fn tx_id(&self) -> Option<TxId> {
         match self {
-            Self::BroadcastUnconfirmed { tx_id, .. } => Some(*tx_id),
+            Self::BroadcastUnconfirmed { tx_id, .. } | Self::ConfirmationTimeout { tx_id, .. } => {
+                Some(*tx_id)
+            }
+            Self::ExecutionFailed(receipt) => Some(receipt.tx_id),
             _ => None,
         }
     }
@@ -133,9 +138,7 @@ impl ContractError {
         Self::Transport(message.to_string())
     }
 
-    /// Returns the raw ABI-encoded revert data if the error is a [`Revert`].
-    ///
-    /// [`Revert`]: ContractError::Revert
+    /// Returns raw ABI-encoded data for [`Self::Revert`] and [`Self::RevertWithReason`].
     pub fn as_revert_data(&self) -> Option<&Bytes> {
         match self {
             Self::Revert(data) | Self::RevertWithReason { data, .. } => Some(data),
@@ -197,6 +200,36 @@ impl ContractError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transaction_errors_retain_id() {
+        use tron_rpc_types::{ContractResult, TxStatus};
+
+        let tx_id = TxId::repeat_byte(42);
+        let broadcast = ContractError::BroadcastUnconfirmed {
+            tx_id,
+            source: "offline".into(),
+        };
+        assert_eq!(broadcast.tx_id(), Some(tx_id));
+        for last_error in [None, Some("offline".to_owned())] {
+            let timeout = ContractError::ConfirmationTimeout { tx_id, last_error };
+            assert_eq!(timeout.tx_id(), Some(tx_id));
+            assert!(timeout.to_string().contains(&tx_id.to_string()));
+        }
+        let receipt = TransactionInfo::new(
+            tx_id,
+            1,
+            2,
+            TxStatus::Failed,
+            ContractResult::Revert,
+            Default::default(),
+        );
+        assert_eq!(
+            ContractError::ExecutionFailed(Box::new(receipt)).tx_id(),
+            Some(tx_id)
+        );
+        assert_eq!(ContractError::no_signer().tx_id(), None);
+    }
 
     fn dummy_err() -> alloy_dyn_abi::Error {
         alloy_dyn_abi::Error::TypeMismatch {

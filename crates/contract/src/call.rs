@@ -229,7 +229,9 @@ mod tests {
 
     #[tokio::test]
     async fn constant_call_preserves_revert_data_and_reason() {
-        let data = Bytes::from_static(&[1, 2, 3]);
+        use alloy_sol_types::{SolError, sol};
+        sol! { error Denied(uint32 code); }
+        let data = Bytes::from(Denied { code: 42 }.abi_encode());
         let provider = TestProvider {
             output: data.clone(),
             revert_reason: Some("transfer rejected".into()),
@@ -242,6 +244,7 @@ mod tests {
 
         assert_eq!(error.as_revert_data(), Some(&data));
         assert_eq!(error.revert_reason(), Some("transfer rejected"));
+        assert_eq!(error.as_decoded_error::<Denied>().unwrap().code, 42);
     }
 
     #[test]
