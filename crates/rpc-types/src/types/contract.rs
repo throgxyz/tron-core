@@ -1113,6 +1113,29 @@ pub struct ConstantCallResult {
     pub revert_reason: Option<String>,
 }
 
+/// Metadata about a deployed smart contract.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct SmartContractInfo {
+    /// Contract address.
+    pub address: Option<Address>,
+    /// Deployer address.
+    pub origin_address: Option<Address>,
+    /// Native TRON ABI metadata returned by the node.
+    pub abi: TronAbi,
+    /// Creation bytecode (as supplied to `deploy_contract`).
+    pub bytecode: Bytes,
+    /// Deployed (runtime) bytecode — only populated by
+    /// `TronProvider::get_contract_info`.
+    pub runtime_bytecode: Option<Bytes>,
+    /// Contract name.
+    pub name: String,
+    /// Percentage of energy the caller pays.
+    pub consume_user_resource_percent: i64,
+    /// Per-call energy cap charged to the origin.
+    pub origin_energy_limit: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1389,27 +1412,4 @@ mod tests {
             Err(OperationSetError::NonZeroExcessBits)
         );
     }
-}
-
-/// Metadata about a deployed smart contract.
-#[derive(Clone, Debug, Default)]
-#[non_exhaustive]
-pub struct SmartContractInfo {
-    /// Contract address.
-    pub address: Option<Address>,
-    /// Deployer address.
-    pub origin_address: Option<Address>,
-    /// Native TRON ABI metadata returned by the node.
-    pub abi: TronAbi,
-    /// Creation bytecode (as supplied to `deploy_contract`).
-    pub bytecode: Bytes,
-    /// Deployed (runtime) bytecode — only populated by
-    /// `TronProvider::get_contract_info`.
-    pub runtime_bytecode: Option<Bytes>,
-    /// Contract name.
-    pub name: String,
-    /// Percentage of energy the caller pays.
-    pub consume_user_resource_percent: i64,
-    /// Per-call energy cap charged to the origin.
-    pub origin_energy_limit: i64,
 }

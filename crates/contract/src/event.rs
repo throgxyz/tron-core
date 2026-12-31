@@ -1,14 +1,20 @@
 //! Event log decoding for TRON smart contracts.
 //!
-//! # Static decoding
-//!
-//! When you have a `sol!`-generated event type, use the free functions
-//! [`log_matches`] and [`decode_log`] for a single log, or [`decode_logs`] to
-//! walk a receipt in one pass.
-//!
-//! # Dynamic decoding
-//!
-//! When the ABI is only known at runtime, use [`Interface::decode_log`].
+//! The decoding helpers require the `provider` feature.
+#![cfg_attr(
+    feature = "provider",
+    doc = r#"
+# Static decoding
+
+When you have a `sol!`-generated event type, use the free functions
+[`log_matches`] and [`decode_log`] for a single log, or [`decode_logs`] to
+walk a receipt in one pass.
+
+# Dynamic decoding
+
+When the ABI is only known at runtime, use [`Interface::decode_log`](crate::Interface::decode_log).
+"#
+)]
 
 #[cfg(feature = "provider")]
 use {

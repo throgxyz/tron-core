@@ -1,4 +1,8 @@
-//! TRC20 ABI bindings and (optionally) the provider-bound [`Trc20Instance`].
+//! TRC20 ABI bindings.
+#![cfg_attr(
+    feature = "provider",
+    doc = "Use [`Trc20Instance`] for provider-bound calls."
+)]
 //!
 //! TRC20 is byte-for-byte compatible with the EVM ERC20 ABI, so the interface
 //! and all call/return codecs are generated directly by `alloy`'s
