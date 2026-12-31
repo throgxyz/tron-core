@@ -22,7 +22,7 @@ zeroize = ["dep:zeroize"]
 ## BIP-39 mnemonic + BIP-44 HD key derivation via `MnemonicBuilder`.
 mnemonic = ["dep:coins-bip32", "dep:coins-bip39", "rand", "zeroize"]
 ## Web3 Secret Storage V3 keystore encrypt/decrypt.
-keystore = ["dep:scrypt", "dep:pbkdf2", "dep:sha2", "dep:aes", "dep:ctr", "dep:sha3", "dep:uuid", "dep:serde", "dep:serde_json", "rand"]
+keystore = ["dep:scrypt", "dep:pbkdf2", "dep:sha2", "dep:aes", "dep:ctr", "dep:sha3", "dep:uuid", "dep:serde", "dep:serde_json", "rand", "zeroize"]
 
 [dependencies]
 tron-primitives = { workspace = true }

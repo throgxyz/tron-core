@@ -62,7 +62,7 @@ impl Address {
     ///
     /// `address = 0x41 || keccak256(uncompressed_pubkey[1..])[12..]`
     pub fn from_public_key(key: &VerifyingKey) -> Self {
-        let point = key.to_encoded_point(false);
+        let point = key.to_sec1_point(false);
         // Uncompressed SEC1 encoding is `0x04 || X(32) || Y(32)`; hash the 64
         // coordinate bytes, skipping the `0x04` tag.
         let hash = keccak256(&point.as_bytes()[1..]);

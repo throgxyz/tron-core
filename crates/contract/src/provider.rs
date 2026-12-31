@@ -203,11 +203,13 @@ pub(crate) mod test_provider {
             Ok(None)
         }
 
-        async fn transaction_infos_by_block(
-            &self,
-            _block_num: i64,
-        ) -> Result<Vec<TransactionInfo>> {
-            Ok(Vec::new())
+        async fn transaction_infos_by_block(&self, block_num: i64) -> Result<Vec<TransactionInfo>> {
+            Ok(self
+                .pending_receipt
+                .iter()
+                .filter(|info| info.block_number == block_num)
+                .cloned()
+                .collect())
         }
 
         async fn latest_block_number(&self) -> Result<i64> {

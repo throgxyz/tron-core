@@ -19,14 +19,20 @@
 //! println!("{}", signer.address());
 //!
 //! // Generate a random 24-word phrase
-//! let (signer, phrase) = MnemonicBuilder::<English>::default()
+//! let (signer, _phrase) = MnemonicBuilder::<English>::default()
 //!     .word_count(24)
 //!     .build_random()
 //!     .unwrap();
-//! println!("phrase: {phrase}");
+//! println!("address: {}", signer.address());
 //! ```
 
-use std::{marker::PhantomData, path::PathBuf};
+use std::{
+    fmt,
+    fs::OpenOptions,
+    io::Write,
+    marker::PhantomData,
+    path::{Path, PathBuf},
+};
 
 use coins_bip32::{path::DerivationPath, prelude::Parent, xkeys::XPriv};
 use coins_bip39::{English, Mnemonic, Wordlist};
@@ -54,7 +60,7 @@ const DEFAULT_DERIVATION_PATH: &str = "m/44'/195'/0'/0/0";
 /// 2. Optionally set a BIP-39 passphrase, a custom derivation path, or an index shortcut.
 /// 3. Call [`build`](Self::build) / [`build_random`](Self::build_random).
 #[cfg_attr(feature = "zeroize", derive(Zeroize, ZeroizeOnDrop))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 #[must_use = "builders do nothing unless `build` or `build_random` is called"]
 pub struct MnemonicBuilder<W: Wordlist = English> {
     phrase: Option<String>,
@@ -67,6 +73,18 @@ pub struct MnemonicBuilder<W: Wordlist = English> {
     #[cfg_attr(feature = "zeroize", zeroize(skip))]
     write_to: Option<PathBuf>,
     _wordlist: PhantomData<W>,
+}
+
+impl<W: Wordlist> fmt::Debug for MnemonicBuilder<W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MnemonicBuilder")
+            .field("phrase", &self.phrase.as_ref().map(|_| "<redacted>"))
+            .field("word_count", &self.word_count)
+            .field("derivation_path", &self.derivation_path)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("write_to", &self.write_to)
+            .finish()
+    }
 }
 
 impl<W: Wordlist> Default for MnemonicBuilder<W> {
@@ -142,13 +160,17 @@ impl<W: Wordlist> MnemonicBuilder<W> {
     }
 
     /// BIP-39 passphrase (not the same as the mnemonic words).
+    ///
+    /// Since 0.7, coins-bip39 normalizes passphrases to Unicode NFKD.
+    /// For older wallets, check the derived address before signing.
     pub fn password<T: Into<String>>(mut self, password: T) -> Self {
         self.password = Some(password.into());
         self
     }
 
-    /// Directory to write the generated phrase into on random builds.
-    /// The file is named after the TRON address (base58).
+    /// Write the generated phrase in plaintext to a trusted, private directory.
+    /// Random builds create a new file named after the TRON address (base58)
+    /// and fail if the path already exists. On Unix the mode is at most 0600.
     pub fn write_to<P: Into<PathBuf>>(mut self, path: P) -> Self {
         self.write_to = Some(path.into());
         self
@@ -181,24 +203,24 @@ impl<W: Wordlist> MnemonicBuilder<W> {
     }
 
     /// Same as [`build_random`](Self::build_random) but with an explicit RNG.
-    pub fn build_random_with<R: rand::Rng + rand::CryptoRng>(
+    pub fn build_random_with<R: rand::CryptoRng>(
         &self,
         mut rng: R,
     ) -> Result<(LocalSigner, String), SignerError> {
         if self.phrase.is_some() {
             return Err(MnemonicBuilderError::PhraseAlreadySet.into());
         }
-        let mnemonic = Mnemonic::<W>::from_rng_with_count(&mut rng, self.word_count)?;
+        let mnemonic = Mnemonic::<W>::random(self.word_count.try_into()?, &mut rng);
         let signer = xpriv_to_local_signer(
             &mnemonic.derive_key(&self.derivation_path, self.password.as_deref())?,
         )?;
-        let phrase = mnemonic.to_phrase();
+        let mut phrase = mnemonic.to_phrase();
 
         if let Some(dir) = &self.write_to {
-            std::fs::write(dir.join(signer.address().to_string()), phrase.as_bytes())?;
+            write_phrase(&dir.join(signer.address().to_string()), &phrase)?;
         }
 
-        Ok((signer, phrase))
+        Ok((signer, std::mem::take(&mut *phrase)))
     }
 
     /// Derive a [`MnemonicKey`] at the *parent* path (all but the last component).
@@ -369,6 +391,23 @@ pub const TRON_BIP44_COIN_TYPE: u32 = TRON_COIN_TYPE;
 
 // ─── Internal helper ──────────────────────────────────────────────────────────
 
+fn write_phrase(path: &Path, phrase: &str) -> std::io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    if let Err(err) = file.write_all(phrase.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(err);
+    }
+    Ok(())
+}
+
 fn xpriv_to_local_signer(xpriv: &XPriv) -> Result<LocalSigner, SignerError> {
     // coins-bip32's SigningKey is a re-export of k256::ecdsa::SigningKey.
     let signing_key: &k256::ecdsa::SigningKey = xpriv.as_ref();
@@ -395,6 +434,79 @@ mod tests {
 
     // TRON address derived from the above private key.
     const ABANDON_ADDR_0: &str = "TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH";
+
+    #[test]
+    fn debug_redacts_phrase_and_password() {
+        let builder = MnemonicBuilder::from_phrase(ABANDON_PHRASE).password("secret-password");
+        for output in [format!("{builder:?}"), format!("{builder:#?}")] {
+            assert!(!output.contains("abandon"));
+            assert!(!output.contains("secret-password"));
+            assert_eq!(output.matches("<redacted>").count(), 2);
+        }
+    }
+
+    #[test]
+    fn random_build_creates_private_file_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let (signer, phrase) = MnemonicBuilder::english()
+            .write_to(dir.path())
+            .build_random()
+            .unwrap();
+        let path = dir.path().join(signer.address().to_string());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let err = write_phrase(&path, "replacement").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(std::fs::read_to_string(&path).unwrap() == phrase);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn phrase_file_rejects_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let err = write_phrase(&link, "replacement").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn passphrases_use_bip39_nfkd() {
+        let derive = |password: &str| {
+            MnemonicBuilder::<English>::default()
+                .phrase(ABANDON_PHRASE)
+                .password(password)
+                .build()
+                .unwrap()
+                .address()
+                .to_string()
+        };
+        // Captured with tron-signer 0.6.0 at m/44'/195'/0'/0/0. ASCII and
+        // already decomposed passphrases keep their addresses across 0.7.
+        assert_eq!(derive("TREZOR"), "TAyDUYP5rcf56xFwrg8cU1qQwvnWpkeapM");
+        let decomposed = derive("e\u{301}");
+        assert_eq!(decomposed, "TWVEmrcgXiWyQhRYgtGiYZDTpfKg1v6uk8");
+        let composed = derive("é");
+        assert_eq!(composed, decomposed);
+        assert_ne!(composed, "TRXqsjJ38yoDbjLphFdnBDkCh8BMdE3Bu3");
+    }
+
+    #[test]
+    fn invalid_word_count_returns_error() {
+        assert!(matches!(
+            MnemonicBuilder::<English>::default()
+                .word_count(13)
+                .build_random(),
+            Err(SignerError::Bip39(
+                coins_bip39::MnemonicError::InvalidWordCount(13)
+            ))
+        ));
+    }
 
     #[test]
     fn abandon_phrase_index_0_private_key() {

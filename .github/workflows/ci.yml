@@ -22,6 +22,14 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Check signer features in isolation
+        run: |
+          for feature in zeroize rand mnemonic keystore tip712; do
+            cargo clippy -p tron-signer --no-default-features --features "$feature" -- -D warnings
+          done
+      - run: cargo doc --workspace --all-features --no-deps
+        env:
+          RUSTDOCFLAGS: "-D rustdoc::broken_intra_doc_links"
       - run: cargo test --workspace --no-default-features
       - run: cargo test --workspace --all-features
   msrv:

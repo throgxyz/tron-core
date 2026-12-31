@@ -5,11 +5,11 @@ use std::{collections::HashMap, fmt};
 use tron_abi::TronAbi;
 use tron_primitives::{Address, B256, Bytes, ResourceCode, Trc10Amount, Trx};
 
-/// All TRON native contract types. Discriminants mirror the protobuf
-/// `Transaction.Contract.ContractType` enum.
+/// Typed parameters for native operations a provider can build.
 ///
-/// Only the `v0` variants carry fully-defined parameter structs today; the
-/// remaining variants are reserved for later milestones.
+/// Use [`ContractKind`] for wire IDs. Reading typed parameters from an existing
+/// transaction supports the subset listed by
+/// [`decode_operation`](crate::TransactionContractDetails::decode_operation).
 ///
 /// Exhaustive, unlike the types a node returns: a provider routes every variant
 /// to the endpoint that builds it, and that table has to stop compiling when a

@@ -10,9 +10,19 @@
 use tron_contract::{ContractReadProvider, ContractWriteProvider, SolCall as _, tron_sol};
 use tron_primitives::{Address, Bytes, U256};
 
-tron_sol! {
+// An SDK injects a default runtime for both Solidity and JSON inputs.
+use tron_contract as runtime;
+macro_rules! sdk_sol {
+    ($($tokens:tt)*) => {
+        $crate::runtime::tron_sol! {
+            #![tron_sol(runtime_crate = $crate::runtime)]
+            $($tokens)*
+        }
+    };
+}
+
+sdk_sol! {
     #[sol(rpc)]
-    #[tron_sol(runtime_crate = ::tron_contract)]
     interface IERC20 {
         function name() external view returns (string);
         function decimals() external view returns (uint8);
@@ -354,9 +364,8 @@ async fn _event_filter_api<P: ContractWriteProvider + Clone>(provider: P, addr: 
 
 // ── JSON ABI file path ────────────────────────────────────────────────────────
 
-tron_sol! {
+sdk_sol! {
     #[sol(rpc)]
-    #[tron_sol(tronz_crate = ::tron_contract)]
     IERC20Json, "tests/abi/erc20.json"
 }
 
@@ -405,8 +414,10 @@ fn forge_artifact_matches_raw_array() {
 
 tron_sol! {
     #![sol(all_derives)]
+    // The item-level runtime overrides the injected default.
+    #![tron_sol(runtime_crate = ::unused_default)]
     #[sol(rpc)]
-    #[tron_sol(tronz_crate = ::tron_contract)]
+    #[tron_sol(runtime_crate = ::tron_contract)]
     IInnerAttr, "tests/abi/erc20.json"
 }
 
